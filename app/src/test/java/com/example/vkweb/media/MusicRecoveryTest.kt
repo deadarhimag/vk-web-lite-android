@@ -36,11 +36,20 @@ class MusicRecoveryTest {
     fun rejectedAddressCannotBeReusedFromTheOtherWindowButFreshEvidenceCan() {
         val sources = MusicRecovery.RejectedSources()
         sources.record("1_2", "old", 2000)
-        assertTrue(sources.contains("1_2", "old", 1500, 2010))
-        assertTrue(sources.contains("1_2", "old", 0, 2010))
-        assertFalse(sources.contains("1_2", "dash", 1500, 2010))
-        assertFalse(sources.contains("1_3", "old", 1500, 2010))
-        assertFalse(sources.contains("1_2", "old", 2001, 2010))
-        assertFalse(sources.contains("1_2", "old", 1500, 2000 + StreamLifetime.MAX_AGE_MS))
+        assertTrue(sources.contains("1_2", "old", 1500))
+        assertTrue(sources.contains("1_2", "old", 0))
+        assertFalse(sources.contains("1_2", "dash", 1500))
+        assertFalse(sources.contains("1_3", "old", 1500))
+        assertFalse(sources.contains("1_2", "old", 2001))
+    }
+
+    @Test
+    fun rejectionCannotBeRevivedByEvictingItsExactKey() {
+        val sources = MusicRecovery.RejectedSources(capacity = 1)
+        sources.record("1_2", "old", 2000)
+        sources.record("1_3", "other", 3000)
+        assertTrue(sources.contains("1_2", "old", 0))
+        assertTrue(sources.contains("1_2", "old", 1999))
+        assertFalse(sources.contains("1_2", "old", 2001))
     }
 }

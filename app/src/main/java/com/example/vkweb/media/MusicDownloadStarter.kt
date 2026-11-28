@@ -72,7 +72,7 @@ class MusicDownloadStarter(context: Context) {
                 if (!recoveryIsCurrent(generation, cancelGeneration)) { batch?.onCancelled(); return@execute }
                 if (MusicCache.isCached(id)) { batch?.onAlready(); return@execute }
                 val now = System.currentTimeMillis()
-                if (!StreamLifetime.isFresh(expiresAt, now) || REJECTED.contains(id, download.url, download.streamObservedAt, now))
+                if (!StreamLifetime.isFresh(expiresAt, now) || REJECTED.contains(id, download.url, download.streamObservedAt))
                     throw MusicRecovery.Expired()
                 val fetched = ReadRetry.run({ recoveryIsCurrent(generation, cancelGeneration) }, { temp.deleteAll() }) {
                     fetchMp3(download, temp)
