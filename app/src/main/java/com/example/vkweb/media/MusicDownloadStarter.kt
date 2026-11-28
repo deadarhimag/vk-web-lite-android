@@ -57,9 +57,10 @@ class MusicDownloadStarter(context: Context) {
         if (manual) FAILED.remove(id) else if ((FAILED[id] ?: 0) >= MAX_CACHE_ATTEMPTS) {
             finishRecovery(download); batch?.onFailed(); return
         }
-        if (!CACHE_JOBS.add(id)) { batch?.onAlready(); return }
         val generation = download.cacheGeneration ?: MusicCache.currentGeneration()
         val cancelGeneration = download.cancellationGeneration ?: CANCELLED.get()
+        val job = CacheJob(id, generation, cancelGeneration)
+        if (!CACHE_JOBS.add(job)) { batch?.onAlready(); return }
         val expiresAt = download.streamExpiresAt
         QUEUED.incrementAndGet()
         notifyProgress()
@@ -108,7 +109,7 @@ class MusicDownloadStarter(context: Context) {
             } finally {
                 temp.deleteAll()
                 if (download.refreshAttempt > 0) finishRecovery(download)
-                CACHE_JOBS.remove(id)
+                CACHE_JOBS.remove(job)
                 fun release() {
                     if (QUEUED.decrementAndGet() == 0 && MusicCacheWorker.pending == 0) SAVED.set(0)
                     notifyProgress()
@@ -306,7 +307,8 @@ class MusicDownloadStarter(context: Context) {
         private val MAIN = Handler(Looper.getMainLooper())
         /** Кэш — по одному треку, с низким приоритетом. */
         private val CACHE = Background.serial("music-cache", Thread.MIN_PRIORITY)
-        private val CACHE_JOBS: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        private data class CacheJob(val id: String, val cache: Long, val cancellation: Long)
+        private val CACHE_JOBS: MutableSet<CacheJob> = ConcurrentHashMap.newKeySet()
         private val FAILED = ConcurrentHashMap<String, Int>()
         private val REFRESHING = ConcurrentHashMap<String, Triple<Long, Long, Long>>()
         private val RECOVERY_SEQUENCE = AtomicLong()

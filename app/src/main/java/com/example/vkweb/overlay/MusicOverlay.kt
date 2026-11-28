@@ -5,6 +5,8 @@ import android.os.SystemClock
 import android.view.View
 import com.example.vkweb.R
 import com.example.vkweb.config.Tab
+import com.example.vkweb.media.CacheBatch
+import com.example.vkweb.media.ChatMusic
 import com.example.vkweb.media.MediaState
 import com.example.vkweb.media.MusicAction
 import com.example.vkweb.media.MusicPayload
@@ -13,6 +15,11 @@ import com.example.vkweb.media.MusicSearch
 import com.example.vkweb.media.MusicDownload
 import com.example.vkweb.media.MusicDownloadStarter
 import com.example.vkweb.media.MusicCache
+import com.example.vkweb.media.MusicCacheRequests
+import com.example.vkweb.media.MusicCacheWorker
+import com.example.vkweb.media.MusicListeningCache
+import com.example.vkweb.media.MusicPageSelection
+import com.example.vkweb.media.MusicRecovery
 import com.example.vkweb.media.InAppQueue
 import com.example.vkweb.media.MusicSection
 import com.example.vkweb.media.MusicTrack
@@ -147,25 +154,17 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
             notice(context.getString(R.string.music_cache_saved, label(track)))
             return
         }
-        val starter = MusicDownloadStarter(context)
-        when {
-            track.currentStreamUrl().isNotEmpty() && host.isOnline -> {
-                notice(context.getString(R.string.music_cache_started, label(track)))
-                starter.cache(MusicDownload.of(track, pageUrl = pageUrlFor(track) ?: com.example.vkweb.media.MusicRecovery.DEFAULT_PAGE), singleBatch(label(track)))
-            }
-            !host.isOnline -> host.showToast(R.string.music_cache_offline)
-            else -> {
-                // 4.99.7: поток ищет отдельная страница кэша — плеер и страница человека не трогаются.
-                val page = pageUrlFor(track)
-                if (page == null) {
-                    host.showToast(R.string.music_download_unavailable)
-                    return
-                }
-                logInfo("кэш: поток ищет страница кэша", "номер" to track.id)
-                notice(context.getString(R.string.music_cache_started, label(track)))
-                com.example.vkweb.media.MusicCacheWorker.enqueue(context, listOf(track), page, singleBatch(label(track)))
-            }
+        if (!host.isOnline) {
+            host.showToast(R.string.music_cache_offline)
+            return
         }
+        val page = pageUrlFor(track)
+        if (page == null && track.currentStreamUrl().isEmpty()) {
+            host.showToast(R.string.music_download_unavailable)
+            return
+        }
+        notice(context.getString(R.string.music_cache_started, label(track)))
+        enqueue(listOf(track), page, singleBatch(label(track)))
     }
 
     /** Страница VK, где есть трек: «Мои треки» или открытый плейлист; null — найденное поиском (его страницы нет). */
@@ -209,17 +208,56 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
     }
 
     /** Треки — в кэш: с адресом потока сразу, остальные — страница кэша [page] (null — потока не найти: «не удалось»). */
-    private fun enqueue(tracks: List<MusicTrack>, page: String?, batch: com.example.vkweb.media.CacheBatch) {
+    private val cacheRequests = MusicCacheRequests()
+
+    private fun enqueue(
+        tracks: List<MusicTrack>, page: String?, batch: CacheBatch,
+        observed: MusicDownload? = null, listening: Boolean = false,
+    ) {
         val starter = MusicDownloadStarter(context)
-        val (direct, unresolved) = tracks.partition { it.currentStreamUrl().isNotEmpty() }
-        direct.forEach { starter.cache(MusicDownload.of(it, pageUrl = page ?: com.example.vkweb.media.MusicRecovery.DEFAULT_PAGE), batch) }
-        if (unresolved.isEmpty()) return
-        if (page == null) batch.onFailed(unresolved.size)
-        else com.example.vkweb.media.MusicCacheWorker.enqueue(context, unresolved, page, batch)
+        val cacheGeneration = MusicCache.currentGeneration()
+        val cancellation = MusicDownloadStarter.cancellationGeneration()
+        val unresolved = ArrayList<MusicTrack>()
+        val observers = HashMap<String, CacheBatch>()
+        tracks.forEach { track ->
+            val waiting = cacheRequests.current(track.id, cacheGeneration, cancellation)
+            if (waiting != null) {
+                waiting.followers += batch
+                return@forEach
+            }
+            val request = cacheRequests.start(track.id, cacheGeneration, cancellation, batch)
+            val observer = CacheBatch(1) { result ->
+                mainHandler.post {
+                    cacheRequests.finish(track.id, request).forEach {
+                        when {
+                            result.saved > 0 -> it.onSaved()
+                            result.already > 0 -> it.onAlready()
+                            result.cancelled > 0 -> it.onCancelled()
+                            else -> it.onFailed()
+                        }
+                    }
+                }
+            }
+            val download = observed?.takeIf { it.id == track.id }
+                ?: MusicDownload.of(track, pageUrl = page ?: MusicRecovery.DEFAULT_PAGE)
+            when {
+                MusicCache.isCached(track.id) -> observer.onAlready()
+                download.url.isNotEmpty() -> starter.cache(download.copy(manualRequest = !listening,
+                    cacheGeneration = cacheGeneration, cancellationGeneration = cancellation), observer)
+                page == null -> observer.onFailed()
+                else -> {
+                    observers[track.id] = observer
+                    unresolved += track
+                }
+            }
+        }
+        if (page != null && unresolved.isNotEmpty())
+            MusicCacheWorker.enqueue(context, unresolved, page, !listening, observers::getValue)
     }
 
-    /** Треки «Моей музыки», уже поставленные в кэш в этом запуске (повторные данные страницы их не ставят снова). */
-    private val autoCached = HashSet<String>()
+    private val autoCacheAttempts = HashMap<String, Int>()
+    private var batchCacheEnabled = false
+    private var batchCacheRevision = 0
 
     /**
      * «Моя музыка» — вся в кэш (4.99.4), при включённом «Кэшировать всю «Мою музыку»» (5.00.12: отдельная настройка,
@@ -229,12 +267,19 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
      */
     private fun autoCacheMy(tracks: List<MusicTrack>) {
         if (!host.settings.cacheMyMusic || !host.isOnline) return
-        val fresh = tracks.filter { !MusicCache.isCached(it.id) && autoCached.add(it.id) }
-        if (fresh.isEmpty()) return
         val generation = MusicCache.currentGeneration()
+        val cancellation = MusicDownloadStarter.cancellationGeneration()
+        val revision = batchCacheRevision
+        val fresh = tracks.filter {
+            !MusicCache.isCached(it.id) && cacheRequests.current(it.id, generation, cancellation) == null &&
+                (autoCacheAttempts[it.id] ?: 0) < 2
+        }
+        if (fresh.isEmpty()) return
+        fresh.forEach { autoCacheAttempts[it.id] = (autoCacheAttempts[it.id] ?: 0) + 1 }
         logInfo("«Моя музыка» в кэш", "треков" to fresh.size)
         enqueue(fresh, com.example.vkweb.media.MusicCacheWorker.MY_PAGE, com.example.vkweb.media.CacheBatch(fresh.size) { b ->
             mainHandler.post {
+                if (b.cancelled > 0 && revision == batchCacheRevision) fresh.forEach { autoCacheAttempts[it.id] = 2 }
                 logInfo("«Моя музыка» в кэш: итог", "сохранено" to b.saved, "уже было" to b.already, "не удалось" to b.failed, "остановлено" to b.cancelled)
                 if (generation == MusicCache.currentGeneration()) panel.showCacheResult(listSummary(b), fresh)
             }
@@ -426,6 +471,7 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
             MusicRouting.Target.SEARCH -> onFound(payload)
             MusicRouting.Target.IGNORE -> Unit
         }
+        cachePlayingTrack()
     }
 
     /** Плейлист, который страница открыла сама: номер из адреса, название — из страницы. */
@@ -466,21 +512,12 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
     /** Что играет страница (главное окно присылает каждое её сообщение). Пока играет свой проигрыватель — он на экране. */
     fun setNowPlaying(state: MediaState) {
         pageState = state
-        // Пока звучит свой проигрыватель, прослушивание считает он ([onOwnPlayback]).
-        if (ownPlayback == null) {
-            val known = panel.trackForId(state.trackId)
-            val download = if (known != null && state.audioUrl.isNotEmpty())
-                MusicDownload.of(known, state.audioUrl, pageUrlFor(known) ?: com.example.vkweb.media.MusicRecovery.DEFAULT_PAGE,
-                    state.audioExpiresAt, state.audioObservedAt)
-            else null
-            noteListening(state.trackId, state.playing, download)
-        }
-        // Свой проигрыватель уступил странице (ChatMusic.yieldToPage не оповещает слушателей): снова музыка страницы.
-        ownPlayback?.let { if (!com.example.vkweb.media.ChatMusic.isActive) {
+        ownPlayback?.let { if (!ChatMusic.isActive) {
             ownPlayback = null
-            com.example.vkweb.media.ChatMusic.removeListener(it)
+            ChatMusic.removeListener(it)
         } }
         if (ownPlayback == null) show(state)
+        cachePlayingTrack()
     }
 
     private fun show(state: MediaState) {
@@ -522,7 +559,22 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
             host.showToast(R.string.offline_cannot_play)
             return
         }
-        host.bridge.playTrack(track.id, from)
+        playOnPage(track.id, from)
+    }
+
+    private val pageSelection = MusicPageSelection()
+
+    fun acceptsPageState(state: MediaState): Boolean =
+        pageSelection.accept(state.playingTrackId, SystemClock.elapsedRealtime())
+
+    fun cancelPageSelection() = pageSelection.clear()
+
+    private fun playOnPage(trackId: String, from: String) {
+        if (!pageSelection.select(trackId, SystemClock.elapsedRealtime())) return
+        pageState = MediaState.IDLE
+        if (ChatMusic.isActive) ChatMusic.stop()
+        show(pageState)
+        host.bridge.playTrack(trackId, from)
     }
 
     // ------------------------------------------------------------ свой проигрыватель найденного (4.88)
@@ -543,7 +595,7 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
         val urlFor: (MusicTrack) -> String = { t -> MusicCache.uriFor(t.id) ?: if (online) t.currentStreamUrl() else "" }
         val built = InAppQueue.build(panel.listFor(from), track.id, urlFor)
             ?: InAppQueue.build(listOf(track), track.id, urlFor)
-            ?: return host.bridge.playTrack(track.id, from)
+            ?: return playOnPage(track.id, from)
         logInfo("трек играет приложение", "в очереди" to built.tracks.size, "с" to built.start + 1)
         val self = java.lang.ref.WeakReference(this)
         com.example.vkweb.media.ChatMusic.play(context, built.tracks, built.start) { lastId ->
@@ -561,20 +613,38 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
 
     // ------------------------------------------------------------ кэш того, что играет (4.95, 4.99.3)
 
-    /** Трек, уже отправленный в кэш в этом звучании: повторные состояния (пауза, перемотка) его не дёргают. */
-    private var cachedNow = ""
+    private val listeningCache = MusicListeningCache()
 
-    /**
-     * Играющий трек (страница или свой проигрыватель) — сразу в кэш, если включён «Кэшировать музыку» и известен адрес
-     * потока (4.99.3: без порога прослушивания — кэшируется всё, что заиграло). Адрес может прийти не с первым
-     * состоянием (плейлист HLS страница грузит чуть позже): тогда — с тем, где он появился.
-     */
-    private fun noteListening(trackId: String, playing: Boolean, download: MusicDownload?) {
-        if (!host.settings.cacheMusic || trackId.isEmpty() || !playing || download == null) return
-        if (trackId == cachedNow || MusicCache.isCached(trackId)) return
-        cachedNow = trackId
-        logInfo("трек играет: в кэш", "номер" to download.id)
-        MusicDownloadStarter(context).cache(download)
+    fun refreshCacheSettings() {
+        val enabled = host.settings.cacheMyMusic
+        if (enabled != batchCacheEnabled) {
+            batchCacheEnabled = enabled
+            batchCacheRevision++
+            autoCacheAttempts.clear()
+            if (enabled) autoCacheMy(panel.listFor(MusicPanel.FROM_MY))
+        }
+        cachePlayingTrack()
+    }
+
+    private fun cachePlayingTrack() {
+        val native = if (ownPlayback != null) ChatMusic.snapshot() else null
+        val id = if (native == null) pageState.playingTrackId else native.track?.id.orEmpty()
+        val playing = if (native == null) pageState.playing else native.state.playing
+        val track = panel.trackForId(id)
+        val page = track?.let(::pageUrlFor)
+        val direct = track?.takeIf { native == null && pageState.audioUrl.isNotEmpty() }?.let {
+            MusicDownload.of(it, pageState.audioUrl, page ?: MusicRecovery.DEFAULT_PAGE,
+                pageState.audioExpiresAt, pageState.audioObservedAt)
+        }
+        val eligible = host.isOnline && track != null && !MusicCache.isCached(id) &&
+            (direct != null || page != null || track.currentStreamUrl().isNotEmpty())
+        val cancellation = MusicDownloadStarter.cancellationGeneration()
+        if (!listeningCache.begin(id, host.settings.cacheMusic, playing, eligible, cancellation) || track == null) return
+        logInfo("автокэш прослушивания", "готовый источник" to (direct != null || track.currentStreamUrl().isNotEmpty()))
+        enqueue(listOf(track), page, CacheBatch(1) { result ->
+            if (listeningCache.finish(result.cancelled > 0, MusicDownloadStarter.cancellationGeneration()))
+                cachePlayingTrack()
+        }, observed = direct, listening = true)
     }
 
     /** Кнопки мини-плеера и плеера: тому, что сейчас на экране. */
@@ -618,14 +688,7 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
             return
         }
         val state = snapshot.state
-        // Общий плеер может получить адрес из поиска по названию в переписке.
-        // Для кэша берём URL и теги из записи трека в списке музыки.
-        val known = panel.trackForId(track.id)
-        val stream = known?.currentStreamUrl().orEmpty()
-        val download = if (known != null && track.url.startsWith("https://") && stream.isNotEmpty())
-            MusicDownload.of(known, stream, pageUrlFor(known) ?: com.example.vkweb.media.MusicRecovery.DEFAULT_PAGE)
-        else null
-        noteListening(track.id, state.playing, download)
+        if (!track.voice) cachePlayingTrack()
         show(
             MediaState(
                 playing = state.playing || state.loading,

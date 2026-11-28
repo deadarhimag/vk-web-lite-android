@@ -98,13 +98,14 @@
   }
 
   /** Перейти на страницу полного списка; [pendingId] — включить там этот трек. */
-  function goToMyBlock(pendingId) {
+  function goToMyBlock(pendingId, beforeClick) {
     var link = myAudiosBlockLink();
     if (!link) return false;
     store(MY_BLOCK_KEY, blockParam(link.getAttribute('href')));
     if (pendingId) setPending(pendingId);
     pendingMoreCount = 0;
     Diag.debug('переход на полный список «Моих треков»' + (pendingId ? ' для включения трека' : ''));
+    if (beforeClick) beforeClick(link.href);
     link.click(); // переход силами страницы (без перезагрузки, если она так умеет)
     return true;
   }
@@ -203,6 +204,16 @@
   }
 
   var lastClicked = null;
+
+  function cancelPagePlayback() {
+    playbackGeneration++;
+    lastClicked = null;
+    store(PENDING_PLAY_KEY, null);
+    clearTimeout(pendingTimer);
+    pendingTimer = 0;
+    clearTimeout(continueTimer);
+    continueTimer = 0;
+  }
 
   function playElement(el, id) {
     playbackGeneration++;
@@ -1547,9 +1558,54 @@
     var media = currentMedia();
     if (media) media.muted = true;
     var row = trackElement(id);
-    if (row) playElement(row, id); else music('play', id, job.previousFrom);
+    if (!row && cacheWorker && !job.openedFullList && isMyAudiosPage() &&
+        goToMyBlock(null, function (href) {
+          cancelMusicLookup(job);
+          var remaining = job.ids.slice(job.at).filter(function (pending) {
+            var source = musicStreamFor(pending);
+            if (source) postResolved(pending, source, job);
+            return !source;
+          });
+          job.ids = job.ids.slice(0, job.at).concat(remaining);
+          // Порог до клика включает только запросы исходной страницы.
+          invalidateMusicStreams(remaining, remaining);
+          job.navigation = { href: href, deadline: Date.now() + 3000 };
+          traceMusic('поиск потоков: переход на полный список');
+        })) {
+      waitForResolveList(job);
+      return;
+    }
+    if (row) playElement(row, id);
+    else if (!cacheWorker || !isMyAudiosPage()) music('play', id, job.previousFrom);
     job.playGeneration = playbackGeneration;
     setTimeout(function () { pollResolve(job, id); }, RESOLVE_STEP_MS);
+  }
+
+  function waitForResolveList(job) {
+    if (playResolve !== job) return;
+    var navigation = job.navigation;
+    var changed = !musicJobCurrent(job);
+    if (location.href === navigation.href && musicPageGeneration() !== job.pageGeneration) {
+      var next = Object.assign({}, job, {
+        pageUrl: location.href, pageGeneration: musicPageGeneration(), navigation: null,
+        openedFullList: true, lookup: null
+      });
+      playResolve = next;
+      traceMusic('поиск потоков: продолжение на полном списке');
+      startResolveLookup(next);
+      stepResolve(next);
+    } else if (Date.now() < navigation.deadline && (!changed || location.href === navigation.href)) {
+      setTimeout(function () { waitForResolveList(job); }, RESOLVE_STEP_MS);
+    } else if (!resolvePageCurrent(job)) {
+      return;
+    } else {
+      // Переход не состоялся. Каждому оставшемуся треку всё ещё доступен обычный поиск.
+      job.navigation = null;
+      job.openedFullList = true;
+      job.lookup = null;
+      startResolveLookup(job);
+      stepResolve(job);
+    }
   }
 
   function pollResolve(job, id) {
@@ -1564,7 +1620,10 @@
     }
     if (url || Date.now() - job.startedAt >= RESOLVE_WAIT_MS) {
       MusicDiagnostics.capture(url ? 'resolve-stream' : 'resolve-timeout');
-      if (cacheWorker && media) { try { media.pause(); } catch (e) { /* уже остановлен */ } }
+      if (cacheWorker) {
+        cancelPagePlayback();
+        if (media) { try { media.pause(); } catch (e) { /* уже остановлен */ } }
+      }
       postResolved(id, url, job);
       job.current = '';
       job.at++;
@@ -1579,7 +1638,10 @@
     playResolve = null;
     cancelMusicLookup(job);
     var media = currentMedia();
-    if (media && cacheWorker) { try { media.pause(); } catch (e) { /* уже остановлен */ } }
+    if (cacheWorker) {
+      cancelPagePlayback();
+      if (media) { try { media.pause(); } catch (e) { /* уже остановлен */ } }
+    }
     job.ids.slice(job.at).forEach(function (id) { postResolved(id, '', job); });
     return false;
   }
@@ -1592,6 +1654,7 @@
     traceMusic('потоки через плеер: готово');
     // Окну кэша возвращать нечего: оно только ищет потоки.
     if (cacheWorker) {
+      cancelPagePlayback();
       var media = currentMedia();
       if (media) { try { media.pause(); } catch (e) { /* уже остановлен */ } }
       return;
@@ -1606,6 +1669,10 @@
 
   function stopResolveByPlaying() {
     var job = playResolve;
+    if (job && job.navigation) {
+      finishResolve(job);
+      return;
+    }
     if (!job || !resolvePageCurrent(job)) return;
     if (job.playGeneration === playbackGeneration) job.playGeneration = ++playbackGeneration;
     job.ids = job.ids.slice(0, job.at);
@@ -1734,6 +1801,11 @@
 
   /** Команды своего экрана музыки: 'play' + id трека, 'more' — следующая порция, 'sync' — прислать список. */
   function music(action, id, extra) {
+    if (action === 'nativeTakeover') {
+      cancelPagePlayback();
+      command('pause');
+      return true;
+    }
     if (action === 'diagnostics') { MusicDiagnostics.capture('native-' + String(id || 'snapshot')); return true; }
     if (action === 'download' && id) return requestMusicDownload(String(id));
     if (action === 'streams' && id) return resolveStreams(String(id));
@@ -1747,7 +1819,7 @@
     if (action === 'add' && id) return addTrack(String(id));
     if (action === 'follow' && id) return followPlaylist(String(id), String(extra || ''));
     if (action === 'play' && id) {
-      playbackGeneration++;
+      cancelPagePlayback();
       if (!playResolve || playResolve.current !== id) MusicDiagnostics.begin(id);
       MusicDiagnostics.capture('play-command');
       noteMusicCommand();

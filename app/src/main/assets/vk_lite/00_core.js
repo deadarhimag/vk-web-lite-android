@@ -132,18 +132,52 @@
   // ---------------------------------------------------- отслеживание медиа
 
   // seeked и durationchange — чтобы своя полоса проигрывания знала позицию после перемотки и длину трека.
-  var MEDIA_EVENTS = ['play', 'playing', 'pause', 'ended', 'loadedmetadata', 'emptied', 'seeked', 'durationchange'];
+  var MEDIA_EVENTS = ['play', 'playing', 'pause', 'ended', 'loadstart', 'loadedmetadata', 'emptied', 'seeked', 'durationchange', 'timeupdate'];
   var tracked = new Set();
   var current = null;
   // Последний трек доиграл до конца и ничего не запустилось следом. Отличается от паузы: плеер можно закрыть.
   // Флаг, а не el.ended: многие плееры после конца сбрасывают src, и ended снова становится false.
   var endedSeen = false;
+  var audioStart = null;
+  var lastConfirmedAudio = null;
 
   function isActive(el) {
     return !el.paused && !el.ended;
   }
 
   function onMediaEvent(event) {
+    var el = event.target;
+    if (event.type === 'timeupdate') {
+      var start = audioStart;
+      if (start && start.media === el && !start.confirmed && isActive(el) && !el.seeking &&
+          el.currentSrc === start.src && el.currentTime > start.time) {
+        var observed = playbackObservation(start, observedTrackId());
+        if (observed !== start.id) {
+          // VK может обновить идентификатор после playing. Ждём продвижения уже с новым наблюдением.
+          start.id = observed;
+          start.time = el.currentTime;
+        } else if (observed) {
+          start.confirmed = true;
+          start.previous = null;
+          lastConfirmedAudio = start;
+          scheduleReport();
+        }
+      }
+      return;
+    }
+    if (event.type === 'playing' && el.tagName === 'AUDIO') {
+      audioStart = { media: el, id: '', src: el.currentSrc, time: el.currentTime,
+        confirmed: false, previous: lastConfirmedAudio };
+      audioStart.id = playbackObservation(audioStart, observedTrackId());
+    } else if (audioStart && audioStart.media === el &&
+               (event.type === 'play' || event.type === 'loadstart' || event.type === 'emptied' ||
+                event.type === 'ended')) {
+      audioStart = null;
+    } else if (audioStart && audioStart.media === el && event.type === 'seeked' && !audioStart.confirmed) {
+      audioStart.time = el.currentTime;
+    }
+    if (lastConfirmedAudio && lastConfirmedAudio.media === el &&
+        (event.type === 'loadstart' || event.type === 'emptied' || event.type === 'ended')) lastConfirmedAudio.interrupted = true;
     if (event.type === 'play' || event.type === 'playing') {
       current = event.target;
       endedSeen = false;
@@ -152,6 +186,14 @@
       musicTrackEnded();
     }
     scheduleReport();
+  }
+
+  function playbackObservation(start, id) {
+    var previous = start.previous;
+    if (!previous || !id) return id;
+    var sameSource = !previous.interrupted && previous.media === start.media && previous.src === start.src;
+    // Старое выделение не подтверждает новый источник, новое выделение не меняет старый источник.
+    return sameSource === (previous.id === id) ? id : '';
   }
 
   function track(el) {
@@ -263,6 +305,12 @@
     try { return id ? musicStreamFor(id) : ''; } catch (e) { return ''; }
   }
 
+  function confirmedPlayingTrack(media) {
+    var start = audioStart;
+    return start && start.confirmed && start.media === media && isActive(media) &&
+      media.currentSrc === start.src && observedTrackId() === start.id ? start.id : '';
+  }
+
   function report() {
     prune();
     var playing = false;
@@ -295,6 +343,7 @@
       cover: artworkOf(meta),
       // 4.46: какой трек играет и добавлен ли он к себе — кнопка «добавить» в плеере приложения (50_music.js).
       trackId: nowFacts.id,
+      playingTrackId: confirmedPlayingTrack(media),
       trackAdded: nowFacts.added,
       audioUrl: audioUrl,
       audioTrackId: audioSource ? nowFacts.id : '',

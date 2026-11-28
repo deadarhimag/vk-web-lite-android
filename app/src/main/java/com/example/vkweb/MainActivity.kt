@@ -339,6 +339,7 @@ class MainActivity : AppCompatActivity(),
         super.onResume()
         // Файлы кэша музыки могли удалить в «Файлах» или по USB, пока приложение было свёрнуто (4.99).
         com.example.vkweb.media.MusicDownloadStarter.refresh(this)
+        music.refreshCacheSettings()
         checkThemeChange()
     }
 
@@ -668,6 +669,7 @@ class MainActivity : AppCompatActivity(),
             clearHistoryOnLoad = true
             webView.loadUrl(homeUrl())
         }
+        if (!outcome.storageCleared && !outcome.signedOut) music.refreshCacheSettings()
     }
 
 
@@ -1063,7 +1065,7 @@ class MainActivity : AppCompatActivity(),
         navigatingInPage = false
         // Полная загрузка уничтожила плеер страницы: «играет» больше не правда (отчёт 3.73 — после клипа «играет=true»
         // держалось на всех следующих страницах, и переходы считались переходами во время музыки).
-        if (mediaState.playing) onMediaState(mediaState.copy(playing = false))
+        if (mediaState.playing) applyMediaState(mediaState.copy(playing = false, playingTrackId = ""))
         // Во время фонового обновления сессии экран ошибки не трогаем: пользователь страницы не видит.
         if (!session.isRefreshing) loadError.hide()
     }
@@ -1192,15 +1194,20 @@ class MainActivity : AppCompatActivity(),
     // ------------------------------------------------------------ плеер
 
     private fun onMediaState(state: MediaState) {
+        if (!music.acceptsPageState(state)) return
+        applyMediaState(state)
+    }
+
+    private fun applyMediaState(state: MediaState) {
         if (state.playing != mediaState.playing) AppLog.d(LogTag.MEDIA, "воспроизведение", "играет" to state.playing)
         mediaState = state
         AppVisibility.musicPlaying = state.playing
         // Звук трека — с серверов видео (4.88): пока музыка страницы играет, поток трека грузится и под своим экраном.
         com.example.vkweb.web.PageMedia.audioPlaying = state.playing
-        music.setNowPlaying(state)
         // Музыка из переписки и музыка страницы не звучат вместе: заиграла страница — своя замолкает; пока звучит своя,
         // пауза страницы (мы её и поставили) не должна подменять её уведомление.
         if (state.playing) com.example.vkweb.media.ChatMusic.yieldToPage()
+        music.setNowPlaying(state)
         val chatMusic = com.example.vkweb.media.ChatMusic.isActive
         // Обложка: что дала страница, иначе — из списка треков раздела «Музыка» (4.0).
         val withCover = if (state.cover.isEmpty()) state.copy(cover = MediaState.coverOrEmpty(music.coverFor(state))) else state
@@ -1219,6 +1226,12 @@ class MainActivity : AppCompatActivity(),
         // Команда могла прийти, когда WebView усыплён в фоне.
         wakeWeb()
         bridge.send(command)
+    }
+
+    override fun onPlaybackTakenOver() {
+        music.cancelPageSelection()
+        wakeWeb()
+        bridge.music("nativeTakeover")
     }
 
     override fun onSeekRequested(seconds: Double) {

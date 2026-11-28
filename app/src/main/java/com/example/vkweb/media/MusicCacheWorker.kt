@@ -35,11 +35,14 @@ import com.example.vkweb.web.WebViewSetup
 object MusicCacheWorker {
 
     /** Трек, его страница ([pageUrl]) и просьба, которой он принадлежит. */
-    private class Job(val track: MusicTrack, val pageUrl: String, observer: CacheBatch? = null) {
+    private class Job(
+        val track: MusicTrack, val pageUrl: String, observer: CacheBatch? = null, val manual: Boolean = true,
+    ) {
         val cacheGeneration = MusicCache.currentGeneration()
         val cancellationGeneration = MusicDownloadStarter.cancellationGeneration()
         fun isCurrent() = MusicDownloadStarter.recoveryIsCurrent(cacheGeneration, cancellationGeneration)
         var recovery: MusicDownload? = null
+        var restartedDocument = false
         private val followers = ArrayList<CacheBatch>().apply { if (observer != null) add(observer) }
         val batch = CacheBatch(1) { result ->
             recovery?.let { MusicDownloadStarter.finishRecovery(it, failed = result.failed > 0) }
@@ -152,7 +155,7 @@ object MusicCacheWorker {
     }
 
     /** Треки [tracks] со страницы [pageUrl] — найти потоки и сохранить в кэш. */
-    fun enqueue(context: Context, tracks: List<MusicTrack>, pageUrl: String, batch: CacheBatch) {
+    fun enqueue(context: Context, tracks: List<MusicTrack>, pageUrl: String, manual: Boolean, observer: (String) -> CacheBatch) {
         if (tracks.isEmpty()) return
         app = context.applicationContext
         pruneInvalid()
@@ -162,8 +165,8 @@ object MusicCacheWorker {
         var added = 0
         tracks.forEach { track ->
             val existing = queued[track.id]
-            if (existing != null) existing.follow(batch) else {
-                val job = Job(track, pageUrl, batch)
+            if (existing != null) existing.follow(observer(track.id)) else {
+                val job = Job(track, pageUrl, observer(track.id), manual)
                 queue.addLast(job); queued[track.id] = job
                 added++
             }
@@ -209,30 +212,26 @@ object MusicCacheWorker {
         old.asReversed().forEach { queue.addFirst(it) }
     }
 
-    private fun pruneInvalid() {
+    private fun pruneInvalid(): Boolean {
         val stale = (queue + inFlight.values).filterNot { it.isCurrent() }.toSet()
-        if (stale.isEmpty()) return
+        if (stale.isEmpty()) return false
+        if (inFlight.values.any { it in stale }) restartReads()
         queue.removeAll(stale)
-        stale.forEach { job -> if (inFlight[job.track.id] === job) inFlight.remove(job.track.id) }
         stale.forEach { it.batch.onCancelled() }
         changed()
+        return true
     }
 
     /** «Остановить кэширование»: очередь и порция в работе снимаются. */
     private fun cancelAll() {
-        if (!isBusy) return
-        handler.removeCallbacks(silence)
-        handler.removeCallbacks(restoreWindow)
-        restoringWindow = false
-        epoch.invalidate()
-        bridge?.music("resolveStop")
-        val cancelled = (queue + inFlight.values).toList()
-        queue.clear()
-        inFlight.clear()
-        cancelled.forEach { it.batch.onCancelled() }
-        changed()
+        // Callback выполняется позже смены поколения. Новая просьба уже может стоять в очереди.
+        if (!pruneInvalid()) return
+        if (!isBusy) {
+            handler.removeCallbacks(restoreWindow)
+            restoringWindow = false
+        }
         AppLog.i(LogTag.MEDIA, "кэш: очередь страницы кэша остановлена")
-        scheduleIdle()
+        pump()
     }
 
     private fun pump() {
@@ -283,7 +282,7 @@ object MusicCacheWorker {
                         url = source.url, streamExpiresAt = source.expiresAt, streamObservedAt = source.observedAt,
                     ) ?: MusicDownload.of(job.track, source.url, job.pageUrl, source.expiresAt, source.observedAt)
                         .copy(cacheGeneration = job.cacheGeneration,
-                            cancellationGeneration = job.cancellationGeneration)
+                            cancellationGeneration = job.cancellationGeneration, manualRequest = job.manual)
                     starter.cache(download, job.batch)
                 }
             }
@@ -291,7 +290,9 @@ object MusicCacheWorker {
         streams.missing.forEach { id ->
             if (epoch.take(streams.operation, id)) {
                 accepted = true
-                inFlight.remove(id)?.batch?.onFailed()
+                inFlight.remove(id)?.let { job ->
+                    if (job.isCurrent()) job.batch.onFailed() else job.batch.onCancelled()
+                }
             }
         }
         if (!accepted) return
@@ -430,7 +431,14 @@ object MusicCacheWorker {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 pageReady = false
+                val repeated = inFlight.values.filter { it.restartedDocument }
+                repeated.forEach { inFlight.remove(it.track.id) }
+                inFlight.values.forEach { it.restartedDocument = true }
                 restartReads()
+                repeated.forEach { it.batch.onFailed() }
+                handler.removeCallbacks(settle)
+                handler.removeCallbacks(pageTimeout)
+                handler.postDelayed(pageTimeout, PAGE_LOAD_MS)
                 diagnose("page-started")
             }
 

@@ -12,6 +12,7 @@ object PlaybackHub {
 
     interface Target {
         fun onPlayerCommand(command: PlayerCommand)
+        fun onPlaybackTakenOver() = onPlayerCommand(PlayerCommand.PAUSE)
         /** Перемотка из уведомления или с экрана блокировки, секунды. */
         fun onSeekRequested(seconds: Double) = Unit
     }
@@ -26,8 +27,9 @@ object PlaybackHub {
 
     /** Забрать управление: звучащее на странице ставится на паузу (два звука сразу не нужны). */
     fun takeOver(owner: Target) {
-        if (override == null) target?.get()?.onPlayerCommand(PlayerCommand.PAUSE)
+        val wasPage = override == null
         override = owner
+        if (wasPage) target?.get()?.onPlaybackTakenOver()
     }
 
     fun release(owner: Target) {

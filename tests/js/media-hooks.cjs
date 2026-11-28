@@ -35,4 +35,51 @@ for (const hidden of [false, true]) for (const mode of ['absent', 'off', 'on']) 
   assert.equal(calls, 2); assert.equal(tracked, 2);
   passed++; console.log(`PASS combined media hooks worker=${hidden} diagnostics=${mode}`);
 }
+{
+  let observed = '', reports = 0;
+  const src = read('00_core.js');
+  const c = { observedTrackId: () => observed, scheduleReport: () => reports++, musicTrackEnded() {} };
+  vm.createContext(c);
+  vm.runInContext(section(src, '  var MEDIA_EVENTS', '  function track(') + '\n' +
+    section(src, '  function confirmedPlayingTrack(', '  function report('), c);
+  const media = { tagName: 'AUDIO', paused: false, currentSrc: 'blob:a', currentTime: 0 };
+  const event = type => c.onMediaEvent({ type, target: media });
+  event('playing');
+  observed = '1_2';
+  media.currentTime = 0.25;
+  event('timeupdate');
+  assert.equal(c.confirmedPlayingTrack(media), '', 'changing the row during playback cannot establish a start');
+  event('playing');
+  assert.equal(c.confirmedPlayingTrack(media), '', 'playing without observed progress does not qualify');
+  media.currentTime = 0.5;
+  event('timeupdate');
+  assert.equal(c.confirmedPlayingTrack(media), '1_2');
+  const afterConfirmation = reports;
+  observed = '1_3';
+  event('timeupdate');
+  assert.equal(reports, afterConfirmation, 'routine time updates do not schedule reports');
+  assert.equal(c.confirmedPlayingTrack(media), '');
+  event('playing');
+  media.currentTime = 0.75;
+  event('timeupdate');
+  assert.equal(c.confirmedPlayingTrack(media), '', 'same media source cannot change track after a resume');
+  media.currentSrc = 'blob:b';
+  event('loadstart');
+  observed = '1_2';
+  event('playing');
+  media.currentTime = 1;
+  event('timeupdate');
+  assert.equal(c.confirmedPlayingTrack(media), '', 'old row cannot confirm a new source');
+  observed = '1_3';
+  media.currentTime = 1.25;
+  event('timeupdate');
+  assert.equal(c.confirmedPlayingTrack(media), '', 'late identity needs its own positive progress');
+  media.currentTime = 1.5;
+  event('timeupdate');
+  assert.equal(c.confirmedPlayingTrack(media), '1_3');
+  media.paused = true;
+  assert.equal(c.confirmedPlayingTrack(media), '');
+  passed++;
+  console.log('PASS confirmed Web playback requires an observed audio start and progress for that track');
+}
 console.log(`PASS ${passed} combined media hook checks`);

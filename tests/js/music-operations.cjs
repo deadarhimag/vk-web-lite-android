@@ -6,24 +6,47 @@ const source = fs.readFileSync(path.join(__dirname, '../../app/src/main/assets/v
 const start = source.indexOf('  var RESOLVE_STEP_MS ='), end = source.indexOf('  function pollMusicDownload(', start);
 const resolver = source.slice(start, end);
 const verify = source.slice(source.indexOf('  function verifyPlay('), source.indexOf('\n  /** Что есть в вёрстке', source.indexOf('  function verifyPlay(')));
-function page() {
-  let now = 100000, serial = 0;
+const cancelPlayback = source.slice(source.indexOf('  function cancelPagePlayback('), source.indexOf('  function playElement('));
+function page(navigate = false) {
+  let now = 100000, serial = 0, requestOrder = 0;
   const timers = new Map(), posted = [], clicks = [], events = new Set();
   const media = { paused: true, muted: true, currentTime: 0, currentSrc: 'blob:source', pause() { this.paused = true; } };
   const c = { playbackGeneration: 0, streamById: {}, streamIds: [], lastHlsLoad: null, pendingMusicDownload: null,
     cacheWorker: true, RESOLVE_WAIT_MS: 15000, Date: { now: () => now },
-    location: { href: 'https://m.vk.ru/audio' }, window: {}, STREAMS_BATCH: 50, startResolveLookup() {}, VkApi: { ready: () => false },
+    location: { href: 'https://m.vk.ru/audio' }, window: { __vkCompat: { generation: () => c.generation } },
+    generation: 1, URL, STREAMS_BATCH: 50, startResolveLookup() {}, VkApi: { ready: () => false },
     acceptedOrder: {}, streamFloors: {},
     setTimeout: (fn, delay) => { const id = ++serial; timers.set(id, { fn, at: now + delay }); return id; },
     currentMedia: () => media, currentTrackId: () => '', isPlaylistPage: () => false, isSearchPage: () => false,
     musicStreamFor: id => !c.streamFloors[id] || c.acceptedOrder[id] > c.streamFloors[id] ? c.streamById[id] || '' : '',
     musicStreamDetails: (id, url) => url ? { url, expiresAt: now + 300, observedAt: now } : null,
-    invalidateMusicStreams: (ids, force) => ids.filter(id => force.includes(id)).forEach(id => { c.streamFloors[id] = 1; }),
-    trackElement: id => ({ id }), playElement: (row, id) => { c.playbackGeneration++; clicks.push(id); },
+    invalidateMusicStreams: (ids, force) => {
+      if (!force.length) return;
+      const floor = ++requestOrder;
+      ids.filter(id => force.includes(id)).forEach(id => { c.streamFloors[id] = floor; });
+    },
+    trackElement: id => navigate && c.generation === 1 && id === '1_21' ? null : ({ id }),
+    isMyAudiosPage: () => c.generation === 1,
+    playElement: (row, id) => { c.playbackGeneration++; clicks.push(id); },
+    goToMyBlock: (id, beforeClick) => {
+      if (!navigate) return false;
+      const href = 'https://m.vk.ru/audio?act=block&block=fixture';
+      if (beforeClick) beforeClick(href);
+      c.location.href = href;
+      c.setTimeout(() => {
+        c.generation++;
+        c.acceptedOrder['1_21'] = ++requestOrder;
+        c.streamById['1_21'] = 'verified-1_21';
+      }, 40);
+      return true;
+    },
+    music: () => c.goToMyBlock(),
     MusicDiagnostics: { begin() {}, capture() {} }, traceMusic() {}, postToApp: value => posted.push(value),
     NetTap: { onHost: () => true, requestStamp: () => ({ order: 1 }) }, document: { addEventListener: (name, fn) => events.add(name), removeEventListener: name => events.delete(name) },
     mediaBrief: () => '', retryClickIfSilent: () => { c.retries++; }, retries: 0 };
-  vm.createContext(c); vm.runInContext(resolver + '\n' + verify, c);
+  Object.assign(c, { PENDING_PLAY_KEY: 'fixture', pendingTimer: 0, continueTimer: 0, pending: '',
+    store: (_, value) => { c.pending = value; }, clearTimeout: id => timers.delete(id) });
+  vm.createContext(c); vm.runInContext(resolver + '\n' + verify + '\n' + cancelPlayback, c);
   function advance(ms) {
     const target = now + ms;
     for (let steps = 0; steps < 10000; steps++) {
@@ -67,5 +90,68 @@ test('invalid operation tokens cannot start a lookup', () => {
 test('verification timer of a previous playback cannot retry-click a newer track', () => {
   const p = page(); p.c.verifyPlay(1); p.c.playbackGeneration++; p.advance(5000);
   assert.equal(p.c.retries, 0); assert.equal(p.events.size, 0);
+});
+test('native takeover cancels retry but the current web choice can still retry', () => {
+  const old = page();
+  old.c.verifyPlay(1);
+  old.advance(1000);
+  old.c.cancelPagePlayback();
+  old.advance(4000);
+  assert.equal(old.c.retries, 0);
+  assert.equal(old.events.size, 0);
+  const current = page();
+  current.c.verifyPlay(2);
+  current.advance(5000);
+  assert.equal(current.c.retries, 1);
+});
+test('controlled navigation in the second portion preserves every one of 99 outcomes', () => {
+  const p = page(true);
+  for (let first = 1; first <= 99; first += 20) {
+    const ids = Array.from({ length: Math.min(20, 100 - first) }, (_, i) => '1_' + (first + i));
+    const operation = 'group-' + first;
+    for (const id of ids) if (first !== 21) p.c.streamById[id] = 'verified-' + id;
+    if (first === 21) p.c.streamById['1_22'] = 'verified-1_22';
+    p.c.resolveByPlaying(ids.join(','), JSON.stringify({ operation }));
+    if (first === 21) {
+      p.advance(200);
+      for (const id of ids.slice(2)) p.c.streamById[id] = 'late-' + id;
+      p.advance(500);
+      for (const id of ids.slice(2)) {
+        p.c.streamById[id] = 'verified-' + id;
+        p.c.acceptedOrder[id] = 2;
+      }
+    }
+    p.advance(8000);
+  }
+  assert.equal(p.posted.length, 99);
+  assert.deepEqual(p.posted.flatMap(x => Array.from(x.missing)), []);
+  const items = p.posted.flatMap(x => Array.from(x.items));
+  assert.equal(new Set(items.map(x => x.id)).size, 99);
+  assert(items.every(item => item.url === 'verified-' + item.id && item.id === item.sourceId));
+  assert.equal(p.posted.filter(x => x.operation === 'group-21').length, 20);
+});
+test('stopping a hidden lookup clears pending click and list pagination', () => {
+  const p = page();
+  p.c.generation = 2;
+  p.c.trackElement = () => null;
+  p.c.music = (_, id) => {
+    p.c.store('fixture', id);
+    p.c.pendingTimer = p.c.setTimeout(() => p.clicks.push(id), 300);
+  };
+  p.resolve('cancelled');
+  assert.equal(p.c.pending, '1_2');
+  p.c.stopResolveByPlaying();
+  p.advance(20000);
+  assert.equal(p.c.pending, null);
+  assert.equal(p.clicks.length, 0);
+  assert.equal(p.posted.length, 0);
+});
+test('unrelated navigation cancels the old generation', () => {
+  const p = page();
+  p.resolve('old');
+  p.c.generation++;
+  p.c.streamById['1_2'] = 'late-old';
+  p.advance(500);
+  assert.deepEqual(Array.from(p.posted[0].missing), ['1_2']);
 });
 console.log(`PASS ${passed} music operation checks`);
