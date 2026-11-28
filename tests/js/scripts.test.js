@@ -881,7 +881,7 @@ function ownerPage(url) {
 }
 
 // jsdom отдаёт уже поставленные в очередь мутации после синхронного window.close().
-async function closeOwnerPage(w) {
+async function closeAfterMutations(w) {
   await new Promise(resolve => setImmediate(resolve));
   w.close();
 }
@@ -912,7 +912,7 @@ test('сообщество: снимок и успешное сетевое об
   assert.equal(args.has('start_from'), false, '5.00.16: пустой start_from не передаётся');
   const result = lastOf(w, 'ownerRefresh');
   assert.deepEqual([result.operation, result.reason, result.payload.snapshot, result.payload.posts[0].key], ['1', '', false, '-42_7']);
-  await closeOwnerPage(w);
+  await closeAfterMutations(w);
 });
 
 test('сообщество: стена с курсором отмечена до получения начала со свежими записями', async () => {
@@ -930,7 +930,7 @@ test('сообщество: стена с курсором отмечена до
   assert.deepEqual(result.posts.map(post => post.key), ['-42_8', '-42_7']);
   w.__vkLite.owner('sync');
   assert.equal(lastOf(w, 'owner').needsWallHead, false);
-  await closeOwnerPage(w);
+  await closeAfterMutations(w);
 });
 
 test('сообщество: сетевой сбой и отказ VK оставляют прежний снимок', async () => {
@@ -947,7 +947,7 @@ test('сообщество: сетевой сбой и отказ VK остав�
   assert.deepEqual([lastOf(w, 'ownerRefresh').reason, lastOf(w, 'ownerRefresh').payload], ['denied', null]);
   w.__vkLite.owner('sync');
   assert.equal(lastOf(w, 'owner').posts[0].key, '-42_7');
-  await closeOwnerPage(w);
+  await closeAfterMutations(w);
 });
 
 test('сообщество: повторное обновление и смена маршрута отбрасывают запоздалый ответ', async () => {
@@ -973,7 +973,7 @@ test('сообщество: повторное обновление и смен�
   replies[2](wallResponse);
   await wait(35);
   assert.equal(lastOf(w, 'ownerRefresh').operation, '2');
-  await closeOwnerPage(w);
+  await closeAfterMutations(w);
 });
 
 test('фото: диагностика сопоставляет цели и скрывает номера, ключи и значения параметров', async () => {
@@ -987,7 +987,7 @@ test('фото: диагностика сопоставляет цели и ск
   assert.ok(messages.some(m => /цель=1, вид=z.*кодирование=true/.test(m.message)));
   assert.ok(messages.some(m => /цель=2, вид=photo/.test(m.message)));
   assert.ok(messages.every(m => m.page === '' && !/987654|654321|PRIVATE123|SECRET456/.test(m.message)));
-  await closeOwnerPage(w);
+  await closeAfterMutations(w);
 });
 
 test('друзья: страница не запросила friends.get (m.vk.ru отдаёт список в вёрстке) — список запросом от её имени', async () => {
@@ -1718,7 +1718,7 @@ test('клипы: полоса перемотки есть в ленте /clips 
   bar.dispatchEvent(down);
   assert.strictEqual(Math.round(shown.currentTime), 20, 'середина полосы — середина идущего ролика');
   assert.strictEqual(next.currentTime, 0, 'следующий ролик ленты не тронут');
-  w.close(); // таймер полосы держал бы проверку вечно
+  await closeAfterMutations(w); // таймер полосы держал бы проверку вечно
 });
 
 // ---- 3.58: прочитано, сообщение с файлами сразу, увиденные записи
@@ -1910,7 +1910,7 @@ test('переход силами страницы: есть ссылка сам
   w.__vkLite.command('navigate', '/club77');
   w.__vkLite.command('navigate', '/club39');
   assert.deepStrictEqual(clicks, ['o', 'g']);
-  w.close();
+  await closeAfterMutations(w);
 });
 
 test('переход силами страницы: сообщество в «Моих сообществах» — ссылка с trackcode, номер в data-id (отчёт 3.80)', async () => {
@@ -1921,7 +1921,7 @@ test('переход силами страницы: сообщество в «М
   ['p', 'g'].forEach((id) => w.document.getElementById(id).addEventListener('click', (e) => { clicks.push(id); e.preventDefault(); }));
   w.__vkLite.command('navigate', '/club29231851');
   assert.deepStrictEqual(clicks, ['g'], 'нажата ссылка сообщества, не записи');
-  w.close();
+  await closeAfterMutations(w);
 });
 
 // ---- 3.67: токен страницы сохраняется со сроком; окно чтения переходит и обновляется без перезагрузки
@@ -2895,8 +2895,8 @@ test('клипы: вкладка «Подписки» — лента из getSub
   const last = r.sent.map((m) => JSON.parse(m)).filter((m) => m.type === 'clips').pop();
   assert.deepStrictEqual(last.items.map((c) => c.id), ['-1_1', '-1_2']);
   // Окна страниц закрываются: их таймеры (проверка роликов страницы) иначе держат прогон тестов.
-  await closeOwnerPage(w);
-  await closeOwnerPage(r);
+  await closeAfterMutations(w);
+  await closeAfterMutations(r);
 });
 
 // ---- 4.45: продолжение музыки после конца загруженного списка, «добавить к себе», комментарии
