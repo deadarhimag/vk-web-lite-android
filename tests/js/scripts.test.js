@@ -880,6 +880,12 @@ function ownerPage(url) {
   return w;
 }
 
+// jsdom отдаёт уже поставленные в очередь мутации после синхронного window.close().
+async function closeOwnerPage(w) {
+  await new Promise(resolve => setImmediate(resolve));
+  w.close();
+}
+
 const wallResponse = JSON.stringify({ response: { count: 1, items: [{ id: 7, owner_id: -42, from_id: -42, date: 1700000000, text: 'Пост',
   likes: { count: 10, user_likes: 0 }, attachments: [{ type: 'photo', photo: { id: 5, owner_id: -42, access_key: 'ab12',
     sizes: [{ url: 'https://sun9-1.userapi.com/p.jpg', width: 600, height: 400 }] } }] }],
@@ -906,7 +912,7 @@ test('сообщество: снимок и успешное сетевое об
   assert.equal(args.has('start_from'), false, '5.00.16: пустой start_from не передаётся');
   const result = lastOf(w, 'ownerRefresh');
   assert.deepEqual([result.operation, result.reason, result.payload.snapshot, result.payload.posts[0].key], ['1', '', false, '-42_7']);
-  w.close();
+  await closeOwnerPage(w);
 });
 
 test('сообщество: стена с курсором отмечена до получения начала со свежими записями', async () => {
@@ -924,7 +930,7 @@ test('сообщество: стена с курсором отмечена до
   assert.deepEqual(result.posts.map(post => post.key), ['-42_8', '-42_7']);
   w.__vkLite.owner('sync');
   assert.equal(lastOf(w, 'owner').needsWallHead, false);
-  w.close();
+  await closeOwnerPage(w);
 });
 
 test('сообщество: сетевой сбой и отказ VK оставляют прежний снимок', async () => {
@@ -941,7 +947,7 @@ test('сообщество: сетевой сбой и отказ VK остав�
   assert.deepEqual([lastOf(w, 'ownerRefresh').reason, lastOf(w, 'ownerRefresh').payload], ['denied', null]);
   w.__vkLite.owner('sync');
   assert.equal(lastOf(w, 'owner').posts[0].key, '-42_7');
-  w.close();
+  await closeOwnerPage(w);
 });
 
 test('сообщество: повторное обновление и смена маршрута отбрасывают запоздалый ответ', async () => {
@@ -967,7 +973,7 @@ test('сообщество: повторное обновление и смен�
   replies[2](wallResponse);
   await wait(35);
   assert.equal(lastOf(w, 'ownerRefresh').operation, '2');
-  w.close();
+  await closeOwnerPage(w);
 });
 
 test('фото: диагностика сопоставляет цели и скрывает номера, ключи и значения параметров', async () => {
@@ -981,7 +987,7 @@ test('фото: диагностика сопоставляет цели и ск
   assert.ok(messages.some(m => /цель=1, вид=z.*кодирование=true/.test(m.message)));
   assert.ok(messages.some(m => /цель=2, вид=photo/.test(m.message)));
   assert.ok(messages.every(m => m.page === '' && !/987654|654321|PRIVATE123|SECRET456/.test(m.message)));
-  w.close();
+  await closeOwnerPage(w);
 });
 
 test('друзья: страница не запросила friends.get (m.vk.ru отдаёт список в вёрстке) — список запросом от её имени', async () => {
@@ -2889,8 +2895,8 @@ test('клипы: вкладка «Подписки» — лента из getSub
   const last = r.sent.map((m) => JSON.parse(m)).filter((m) => m.type === 'clips').pop();
   assert.deepStrictEqual(last.items.map((c) => c.id), ['-1_1', '-1_2']);
   // Окна страниц закрываются: их таймеры (проверка роликов страницы) иначе держат прогон тестов.
-  w.close();
-  r.close();
+  await closeOwnerPage(w);
+  await closeOwnerPage(r);
 });
 
 // ---- 4.45: продолжение музыки после конца загруженного списка, «добавить к себе», комментарии
