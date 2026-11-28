@@ -7,8 +7,10 @@ function between(start, end) {
   const a = source.indexOf(start), b = source.indexOf(end, a); assert(a >= 0 && b > a); return source.slice(a, b);
 }
 const identity = between('  function currentTrackId()', '\n  /** Строка списка');
-const memory = between('  function streamDeadline(', '\n  function rememberApiAudio(');
-const attribution = between('  var hlsRequests =', '\n  // Плеер страницы получает адрес');
+const apiTrack = between('  function apiNumber(', '  function apiAudioList(');
+const memory = between('  function apiStreams(', '\n  function publicMusicTrack(');
+const attribution = between('  function collectApiStreams(', '\n  // Плеер страницы получает адрес');
+const CDN = 'https://cs1.vkuseraudio.ru/';
 function page() {
   const timers = [], stages = []; let onRequest, listener;
   const c = { playbackGeneration: 0, musicTracks: { '1_2': { title: 'one', artist: 'artist' } }, musicHint: { id: '1_2' },
@@ -17,53 +19,59 @@ function page() {
     norm: s => String(s).toLowerCase().trim(), Date: { now: () => 100000 }, URL,
     setTimeout: fn => timers.push(fn), report() {},
     Diag: { debug() {} }, MusicDiagnostics: { capture: x => stages.push(x), network() {} },
-    NetTap: { onHost: u => u.startsWith('https://cs1.vkuseraudio.ru/'), onRequest: fn => { onRequest = fn; },
+    NetTap: { onHost: u => u.startsWith(CDN), onRequest: fn => { onRequest = fn; },
       listen: spec => { listener = spec; }, onResponse() {} } };
-  vm.createContext(c); vm.runInContext(identity + '\n' + memory + '\n' + attribution, c);
-  function response(url, type = 'dash') {
-    onRequest(url); assert(listener.wants(url)); listener.onText(url, '', type === 'dash' ? '<MPD></MPD>' : '#EXTM3U\n');
+  vm.createContext(c); vm.runInContext([identity, apiTrack, memory, attribution].join('\n'), c);
+  function begin(url, type = 'dash') {
+    onRequest(CDN + url); assert(listener.wants(CDN + url));
+    return () => listener.onText(CDN + url, '', type === 'dash' ? '<MPD></MPD>' : '#EXTM3U\n');
   }
-  return { c, stages, response, begin: url => { onRequest(url); return () => listener.onText(url, '', '<MPD></MPD>'); },
+  function api(format, url, id = 2) {
+    c.collectApiStreams({ owner_id: 1, id, title: 'one', audio_streams: [{ format, url: CDN + url }] }, 0);
+  }
+  return { c, stages, api, begin, response: (url, type) => begin(url, type)(),
     settle: () => { for (let i = 0; i < 20 && timers.length; i++) timers.shift()(); } };
 }
 let passed = 0;
 function test(name, fn) { fn(); passed++; console.log('PASS', name); }
-test('DASH address is retained under the track observed in page markup', () => {
+test('a selected row cannot establish DASH manifest identity', () => {
   const p = page(); p.c.document.querySelector = () => ({ getAttribute: () => '1_2' });
-  p.response('https://cs1.vkuseraudio.ru/manifest?key=one'); p.settle();
-  assert.equal(p.c.musicStreamFor('1_2'), 'https://cs1.vkuseraudio.ru/manifest?key=one');
-  assert.equal(p.c.streamById['1_2'].dash, p.c.musicStreamFor('1_2')); assert(p.stages.includes('dash-attributed'));
-});
-test('requested ID alone cannot attribute a DASH manifest', () => {
-  const p = page(); p.response('https://cs1.vkuseraudio.ru/manifest'); p.settle();
+  p.response('manifest?key=one'); p.settle();
   assert.equal(p.c.musicStreamFor('1_2'), ''); assert(p.stages.includes('dash-unattributed'));
 });
-test('unique Media Session title and artist can confirm the track', () => {
-  const p = page(); p.c.navigator.mediaSession.metadata = { title: 'ONE', artist: 'Artist' };
-  p.response('https://cs1.vkuseraudio.ru/manifest'); p.settle(); assert.equal(p.c.streamById['1_2'].dash, 'https://cs1.vkuseraudio.ru/manifest');
+test('requested ID alone cannot attribute a DASH manifest', () => {
+  const p = page(); p.response('manifest'); p.settle();
+  assert.equal(p.c.musicStreamFor('1_2'), ''); assert(p.stages.includes('dash-unattributed'));
 });
-test('ambiguous metadata cannot attribute a DASH manifest to the requested duplicate', () => {
+test('unique Media Session metadata cannot establish DASH manifest identity', () => {
+  const p = page(); p.c.navigator.mediaSession.metadata = { title: 'ONE', artist: 'Artist' };
+  p.response('manifest'); p.settle(); assert.equal(p.c.musicStreamFor('1_2'), '');
+});
+test('DASH from an ID-bearing API record remains usable with duplicate metadata', () => {
   const p = page(); p.c.musicTracks['1_3'] = { title: 'one', artist: 'artist' };
   p.c.navigator.mediaSession.metadata = { title: 'one', artist: 'artist' };
-  p.response('https://cs1.vkuseraudio.ru/manifest'); p.settle(); assert.equal(p.c.musicStreamFor('1_2'), '');
+  p.api('dash', 'correct.mpd', 3);
+  assert.equal(p.c.musicStreamFor('1_2'), '');
+  assert.equal(p.c.musicStreamFor('1_3'), CDN + 'correct.mpd');
 });
-test('HLS retains its existing attribution path', () => {
-  const p = page(); p.response('https://cs1.vkuseraudio.ru/index.m3u8', 'hls'); p.settle();
-  assert.equal(p.c.streamById['1_2'].hls, 'https://cs1.vkuseraudio.ru/index.m3u8');
+test('HLS requires an ID-bearing record even with a current hint', () => {
+  const p = page(); p.response('index.m3u8', 'hls'); p.settle();
+  assert.equal(p.c.musicStreamFor('1_2'), '');
+  p.api('hls', 'index.m3u8'); assert.equal(p.c.musicStreamFor('1_2'), CDN + 'index.m3u8');
 });
-test('a superseded manifest cannot overwrite the latest load', () => {
+test('an unsolicited newer manifest cannot overwrite an ID-bearing stream', () => {
   const p = page(); p.c.document.querySelector = () => ({ getAttribute: () => '1_2' });
-  p.response('https://cs1.vkuseraudio.ru/old'); p.response('https://cs1.vkuseraudio.ru/new'); p.settle();
-  assert.equal(p.c.musicStreamFor('1_2'), 'https://cs1.vkuseraudio.ru/new');
+  p.api('dash', 'correct.mpd'); p.response('prefetch'); p.settle();
+  assert.equal(p.c.musicStreamFor('1_2'), CDN + 'correct.mpd');
 });
-test('manifest response from a previous playback generation is ignored', () => {
+test('raw manifest response from a previous playback generation stays diagnostic', () => {
   const p = page(); p.c.document.querySelector = () => ({ getAttribute: () => '1_2' });
-  const finish = p.begin('https://cs1.vkuseraudio.ru/old'); p.c.playbackGeneration++; finish(); p.settle();
+  const finish = p.begin('old'); p.c.playbackGeneration++; finish(); p.settle();
   assert.equal(p.c.musicStreamFor('1_2'), '');
 });
-test('manifest attribution waiting on a timer cannot bind after the track changes', () => {
+test('diagnostic manifest handling does not schedule attribution timers', () => {
   const p = page(); p.c.document.querySelector = () => ({ getAttribute: () => '1_2' });
-  p.response('https://cs1.vkuseraudio.ru/old'); p.c.playbackGeneration++; p.settle();
-  assert.equal(p.c.musicStreamFor('1_2'), '');
+  p.response('old'); p.c.playbackGeneration++; p.settle();
+  assert.deepEqual(p.stages.filter(stage => stage.includes('attribute')), ['dash-unattributed']);
 });
 console.log(`PASS ${passed} DASH attribution checks`);

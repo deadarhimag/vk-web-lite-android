@@ -549,7 +549,8 @@
   function rememberTupleStream(id, t) {
     var url = unmaskAudioUrl(t[2], vkIdOf(t));
     if (!url) return;
-    rememberStreams(id, /\.m3u8(\?|$)/i.test(url) ? { mp3: '', hls: url } : { mp3: url, hls: '' });
+    var streams = /\.m3u8(\?|$)/i.test(url) ? { hls: url } : /\.mpd(\?|$)/i.test(url) ? { dash: url } : { mp3: url };
+    rememberStreams(id, streams);
   }
 
   function rememberTrack(t) {
@@ -878,7 +879,7 @@
     return result;
   }
 
-  /** Запомнить потоки трека [id] (последние [STREAM_MEMORY] треков). */
+  /** Запомнить потоки из записи VK, содержащей ID и URL того же трека. */
   function streamDeadline(url) {
     var now = Date.now(), until = now + 300000;
     try {
@@ -1015,94 +1016,47 @@
     }
   }
 
-  /** Ответы API со звуком: потоки запоминаются; ждущее скачивание получает адрес сразу. Список экрана не меняется. */
+  /** Ответ API может принести связанный с ID поток уже после первого состояния плеера. */
   function onAudioApi(method, params, body) {
     MusicDiagnostics.network('audioApiResponses');
+    var id = currentTrackId();
+    var previous = musicStreamFor(id);
     collectApiStreams(body, 0);
-    var job = pendingMusicDownload;
-    if (job) {
-      var url = musicStreamFor(job.id);
-      if (url) musicDownloadResult(job, url);
-    }
+    if (musicStreamFor(id) !== previous) report();
     return false;
   }
 
-  /**
-   * Плейлист HLS, который загружает плеер страницы (4.99.2, 4.99.6). Мобильная VK играет трек через MSE (у элемента —
-   * blob:), адрес плейлиста виден только в запросе плеера (cs*.vkuseraudio.ru/s/v1/ac/…).
-   *
-   * 4.99.6 (отчёт 22.10 23:33): в 4.99.2 трек брался в момент запроса — а плеер запрашивает плейлист раньше, чем страница
-   * отмечает новый трек, и адрес не запоминался ни разу. Теперь: плейлисты из одной папки адреса (основной и вариант)
-   * — одна загрузка; её адрес — первый. Загрузка достаётся треку, который играет через [HLS_SETTLE_MS] после неё и всё
-   * ещё тот же ещё через [HLS_SETTLE_MS]; если за это время началась другая загрузка (переключили трек) — эта
-   * отбрасывается: чужой трек в кэше хуже, чем никакого.
-   */
+  // Манифест виден и при предварительной загрузке. Без ID он годится только для диагностики.
   var hlsRequests = {};
   var hlsRequestOrder = [];
   var HLS_REQUESTS_MAX = 64;
-  function hlsDir(url) { return String(url).split('?')[0].replace(/\/[^\/]*$/, ''); }
-  var HLS_SETTLE_MS = 1500;
-  var HLS_SETTLE_TRIES = 8;
-  var lastHlsLoad = null;
 
   NetTap.onRequest(function (url) {
-    if (!NetTap.onHost(url, 'audio') || hlsRequests[url] !== undefined) return;
+    if (!NetTap.onHost(url, 'audio') || hlsRequests[url]) return;
     MusicDiagnostics.network('audioRequests');
-    hlsRequests[url] = { at: Date.now(), generation: playbackGeneration };
+    hlsRequests[url] = true;
     hlsRequestOrder.push(url);
     if (hlsRequestOrder.length > HLS_REQUESTS_MAX) delete hlsRequests[hlsRequestOrder.shift()];
   });
 
   NetTap.listen({
     playlist: true,
-    wants: function (url) { return hlsRequests[url] !== undefined; },
+    wants: function (url) { return !!hlsRequests[url]; },
     onText: function (url, body, text) {
-      var request = hlsRequests[url];
-      var at = request && request.at;
+      if (!hlsRequests[url]) return;
       delete hlsRequests[url];
-      if (!request || request.generation !== playbackGeneration) return;
+      var index = hlsRequestOrder.indexOf(url);
+      if (index !== -1) hlsRequestOrder.splice(index, 1);
       var format = /^\s*#EXTM3U/.test(text) ? 'hls' : /^(?:\s*<\?xml[^>]*>)?\s*<(?:[A-Za-z_][\w.-]*:)?MPD[\s>]/i.test(text) ? 'dash' : '';
-      if (!at || !format) return;
+      if (!format) return;
       MusicDiagnostics.network(format === 'dash' ? 'dashResponses' : 'hlsResponses');
-      MusicDiagnostics.capture(format + '-response');
-      // Вариант той же загрузки (основной плейлист → плейлист качества, перезапрос при перемотке) — в той же папке
-      // адреса: запомнен уже основной. Другая папка — другой трек, даже если пришёл через секунду.
-      if (lastHlsLoad && Date.now() - lastHlsLoad.at < 10000 && lastHlsLoad.format === format &&
-          (format === 'hls' ? hlsDir(url) === hlsDir(lastHlsLoad.url) : url === lastHlsLoad.url)) return;
-      var load = { url: url, at: at, seenId: '', tries: 0, format: format, generation: request.generation };
-      lastHlsLoad = load;
-      setTimeout(function () { attributeHlsLoad(load); }, HLS_SETTLE_MS);
+      MusicDiagnostics.capture(format + '-unattributed');
     }
   });
 
   NetTap.onResponse(function (url, transport, info) {
     if (NetTap.onHost(url, 'audio')) MusicDiagnostics.response(url, transport, info);
   });
-
-  function attributeHlsLoad(load) {
-    if (load.generation !== playbackGeneration) return;
-    var format = load.format || 'hls';
-    MusicDiagnostics.capture(format + '-attribute-' + load.tries);
-    if (lastHlsLoad !== load) { Diag.debug('музыка: манифест ' + format + ' — трек переключили, адрес не запомнен'); return; }
-    var id = format === 'dash' ? observedTrackId() : currentTrackId();
-    if (!id || id !== load.seenId) {
-      load.seenId = id;
-      if (++load.tries < HLS_SETTLE_TRIES) setTimeout(function () { attributeHlsLoad(load); }, HLS_SETTLE_MS);
-      else { MusicDiagnostics.capture(format + '-unattributed'); Diag.debug('музыка: манифест ' + format + ' — трек не определился, адрес не запомнен'); }
-      return;
-    }
-    MusicDiagnostics.capture(format + '-attributed');
-    var known = streamById[id];
-    if (!(known && known[format] === load.url && known.until && known.until[format] > Date.now())) {
-      var streams = {}; streams[format] = load.url;
-      rememberStreams(id, streams, true);
-      Diag.debug('музыка: поток ' + format + ' трека запомнен (для кэша)');
-      // Приложение узнаёт адрес с очередным состоянием, не дожидаясь события плеера.
-      try { report(); } catch (e) { /* состояние уйдёт со следующим событием */ }
-    }
-    var job = pendingMusicDownload;
-    if (job && job.id === id) musicDownloadResult(job, load.url);
-  }
 
   // Плеер страницы получает адрес трека ответом API и на других страницах (музыка играет и вне раздела): слушаем везде.
   ResponseTap.listenApi(function () { return true; }, /audio/i, onAudioApi, function () {});
@@ -1371,7 +1325,7 @@
 
   function postMusicDownload(job, url, reason) {
     postToApp({
-      type: 'musicDownload', id: job.id, url: url || '', title: job.title || '', artist: job.artist || '',
+      type: 'musicDownload', id: job.id, sourceId: url ? job.id : '', url: url || '', title: job.title || '', artist: job.artist || '',
       pageUrl: location.href, album: job.album || '', cover: job.cover || '', coverLarge: job.coverLarge || '', ok: !!url, reason: reason || ''
     });
   }
@@ -1417,7 +1371,7 @@
   // ---- потоки списка через плеер страницы (4.99.5)
   //
   // «Кэшировать весь список»: треки, адрес которых не раскрылся и не пришёл от API, по очереди «открываются» в плеере
-  // страницы без звука — плеер грузит плейлист HLS, адрес запоминается (onRequest выше) и уходит приложению
+  // страницы без звука — ждём ответ с ID и URL трека; проверенный адрес уходит приложению
   // (musicStreams с byPlay). Звук глушится на всё время; в конце плеер возвращается к тому, что играло до этого: трек,
   // место, пауза, громкость. VK при этом считает «открытые» треки прослушанными.
   var RESOLVE_WAIT_MS = 15000;
@@ -1448,7 +1402,7 @@
   function postResolved(id, url, job) {
     traceMusic('результат поиска потока: id=' + id + ', найден=' + !!url);
     MusicDiagnostics.capture(url ? 'resolve-found' : 'resolve-missing');
-    postToApp({ type: 'musicStreams', byPlay: true, operation: job && job.operation || '', items: url ? [{ id: id, url: url }] : [], missing: url ? [] : [id] });
+    postToApp({ type: 'musicStreams', byPlay: true, operation: job && job.operation || '', items: url ? [{ id: id, sourceId: id, url: url }] : [], missing: url ? [] : [id] });
   }
 
   function resolveByPlaying(csv, extra) {
@@ -1468,7 +1422,6 @@
     }
     if (pendingMusicDownload) { ids.forEach(function (id) { postResolved(id, '', { operation: operation }); }); return true; }
     playbackGeneration++;
-    lastHlsLoad = null;
     var force = Array.isArray(options.force) ? options.force.slice(0, 50) : [];
     force.forEach(function (id) {
       id = String(id);
@@ -1477,6 +1430,7 @@
     var media = currentMedia();
     playResolve = {
       operation: operation,
+      pageUrl: location.href,
       ids: ids,
       at: 0,
       current: '',
@@ -1487,6 +1441,7 @@
       previousMuted: media ? !!media.muted : false,
       previousFrom: isPlaylistPage() ? 'playlist' : isSearchPage() ? 'search' : 'my'
     };
+    requestMissingMusicStreams(ids);
     traceMusic('потоки через плеер: треков ' + ids.length);
     stepResolve(playResolve);
     return true;
@@ -1494,7 +1449,7 @@
 
   function stepResolve(expected) {
     var job = playResolve;
-    if (!job || expected && expected !== job) return;
+    if (!job || expected && expected !== job || !resolvePageCurrent(job)) return;
     if (job.at >= job.ids.length) { finishResolve(job); return; }
     var id = job.ids[job.at];
     var known = musicStreamFor(id);
@@ -1517,14 +1472,10 @@
   }
 
   function pollResolve(job, id) {
-    if (playResolve !== job || job.current !== id) return;
+    if (playResolve !== job || job.current !== id || !resolvePageCurrent(job)) return;
     var media = currentMedia();
     if (media) media.muted = true;
     var url = musicStreamFor(id);
-    if (!url && media && currentTrackId() === id) {
-      var src = String(media.currentSrc || media.src || '');
-      if (src.indexOf('https://') === 0 && NetTap.onHost(src, 'audio')) url = src;
-    }
     if (!job.diagnosed && Date.now() - job.startedAt >= 5000) {
       job.diagnosed = true;
       MusicDiagnostics.capture('resolve-wait-5s');
@@ -1539,6 +1490,16 @@
       return;
     }
     setTimeout(function () { pollResolve(job, id); }, RESOLVE_STEP_MS);
+  }
+
+  function resolvePageCurrent(job) {
+    if (job.pageUrl === location.href) return true;
+    playResolve = null;
+    var media = currentMedia();
+    if (media && cacheWorker) { try { media.pause(); } catch (e) { /* уже остановлен */ } }
+    else if (media) media.muted = job.previousMuted;
+    job.ids.slice(job.at).forEach(function (id) { postResolved(id, '', job); });
+    return false;
   }
 
   /** Очередь кончилась (или её остановили): плеер — к тому, что играло до неё. */
@@ -1560,7 +1521,6 @@
 
   function stopResolveByPlaying() {
     playbackGeneration++;
-    lastHlsLoad = null;
     var job = playResolve;
     if (!job) return;
     job.ids = job.ids.slice(0, job.at);
@@ -1570,20 +1530,21 @@
 
   function pollMusicDownload(job) {
     if (pendingMusicDownload !== job) return;
-    var known = musicStreamFor(job.id);
-    if (known) { musicDownloadResult(job, known); return; }
-    var media = currentMedia();
-    var src = media && (media.currentSrc || media.src || '');
-    if (media && currentTrackId() === job.id) {
-      media.muted = true;
-      // 4.95: годится любой поток на серверах звука — mp3 или HLS (приложение само соберёт mp3).
-      if (src.indexOf('https://') === 0 && NetTap.onHost(src, 'audio')) { musicDownloadResult(job, src); return; }
+    if (job.pageUrl !== location.href) {
+      pendingMusicDownload = null;
+      postMusicDownload(job, '', 'cancelled');
+      return;
     }
-    if (Date.now() - job.startedAt >= DOWNLOAD_WAIT_MS) { musicDownloadResult(job, ''); return; }
+    var known = musicStreamFor(job.id);
+    if (known || Date.now() - job.startedAt >= DOWNLOAD_WAIT_MS) {
+      musicDownloadResult(job, known);
+      return;
+    }
     setTimeout(function () { pollMusicDownload(job); }, 100);
   }
 
   function requestMusicDownload(id) {
+    if (!/^-?\d{1,12}_\d{1,12}$/.test(id)) return false;
     var known = musicTracks[id] || {};
     var job = {
       id: id,
@@ -1592,35 +1553,15 @@
       album: known.album || '',
       cover: known.cover || '',
       coverLarge: known.coverLarge || '',
-      switched: false
+      switched: false,
+      pageUrl: location.href
     };
-    // Адрес уже известен (ответ API) — плеер страницы не трогаем.
     var stream = musicStreamFor(id);
     if (stream) { postMusicDownload(job, stream); return true; }
-    var media = currentMedia();
-    var src = media && (media.currentSrc || media.src || '');
-    // Скачивают то, что играет: адрес — у плеера, звук не глушится.
-    if (media && currentTrackId() === id && src.indexOf('https://') === 0 && NetTap.onHost(src, 'audio')) {
-      postMusicDownload(job, src);
-      return true;
-    }
-    // Одно скачивание через плеер за раз: второе сбило бы восстановление первого.
     if (pendingMusicDownload || playResolve) { postMusicDownload(job, '', 'busy'); return true; }
-    var row = trackElement(id);
-    var previousId = currentTrackId();
-    job.previousId = previousId;
-    job.previousTime = media ? Number(media.currentTime) || 0 : 0;
-    job.previousPaused = media ? !!media.paused : true;
-    job.previousMuted = media ? !!media.muted : false;
-    job.previousFrom = isPlaylistPage() ? 'playlist' : isSearchPage() ? 'search' : 'my';
     job.startedAt = Date.now();
-    job.switched = previousId !== id;
     pendingMusicDownload = job;
-    if (media) media.muted = true;
-    if (job.switched) {
-      if (row) playElement(row, id);
-      else music('play', id, job.previousFrom);
-    }
+    requestMissingMusicStreams([id]);
     pollMusicDownload(job);
     return true;
   }
@@ -1639,15 +1580,20 @@
       var missing = [];
       ids.forEach(function (id) {
         var url = musicStreamFor(id);
-        if (url) items.push({ id: id, url: url }); else missing.push(id);
+        if (url) items.push({ id: id, sourceId: id, url: url }); else missing.push(id);
       });
       postToApp({ type: 'musicStreams', items: items, missing: missing });
     };
-    var unknown = ids.filter(function (id) { return !musicStreamFor(id); });
+    requestMissingMusicStreams(ids, reply);
+    return true;
+  }
+
+  function requestMissingMusicStreams(ids, done) {
+    var unknown = ids.filter(function (id) { return !musicStreamFor(id); }).slice(0, STREAMS_BATCH);
     if (!unknown.length || !VkApi.ready()) {
       if (unknown.length) Diag.warn('музыка: потоки для кэша — нет данных входа');
-      reply();
-      return true;
+      if (done) done();
+      return;
     }
     var audios = unknown.map(function (id) {
       var key = musicTracks[id] && musicTracks[id].key;
@@ -1656,9 +1602,8 @@
     VkApi.call('audio.getById', { audios: audios }, function (error, r) {
       if (error) Diag.warn('музыка: потоки для кэша не получены: ' + String(error).slice(0, 100));
       else collectApiStreams(r, 0);
-      reply();
+      if (done) done();
     });
-    return true;
   }
 
   // Поиск мог полностью загрузить новую страницу: ожидание продолжается на ней.

@@ -78,7 +78,7 @@ class MusicDownloadStarter(context: Context) {
                 val fetched = ReadRetry.run({ recoveryIsCurrent(generation, cancelGeneration) }, { temp.deleteAll() }) {
                     fetchMp3(download, temp)
                 }
-                if (!publishToCache(download, fetched, generation, temp)) throw IllegalStateException("Music cache was cleared during download")
+                if (!publishToCache(download, fetched, generation, temp)) throw IllegalStateException("Could not publish MP3 to music cache")
                 FAILED.remove(id)
                 SAVED.incrementAndGet()
                 batch?.onSaved()
@@ -182,8 +182,7 @@ class MusicDownloadStarter(context: Context) {
     }
 
     private fun writeTagged(output: OutputStream, download: MusicDownload, audio: File, artwork: ByteArray?) {
-        Id3Tag.write(output, download.title, download.artist, download.album, artwork)
-        audio.inputStream().buffered().use { Id3Tag.copyWithoutTag(it, output) }
+        audio.inputStream().buffered().use { Id3Tag.writeTagged(it, output, download.title, download.artist, download.album, artwork) }
     }
 
     /** Код FFmpeg — только в 64-битном процессе (ABI процесса, а не устройства: 32-битный процесс на 64-битном телефоне). */

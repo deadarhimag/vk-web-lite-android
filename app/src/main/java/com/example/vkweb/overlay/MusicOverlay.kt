@@ -469,12 +469,9 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
         // Пока звучит свой проигрыватель, прослушивание считает он ([onOwnPlayback]).
         if (ownPlayback == null) {
             val known = panel.trackForId(state.trackId)
-            val download = state.audioUrl.takeIf { it.isNotEmpty() && state.trackId.isNotEmpty() }?.let {
-                MusicDownload(
-                    state.trackId, it, state.title.ifBlank { known?.title.orEmpty() }, state.artist.ifBlank { known?.artist.orEmpty() },
-                    known?.album.orEmpty(), known?.tagCoverUrl?.ifEmpty { state.cover } ?: state.cover,
-                )
-            }
+            val download = if (known != null && state.audioUrl.isNotEmpty())
+                MusicDownload.of(known, state.audioUrl, pageUrlFor(known) ?: com.example.vkweb.media.MusicRecovery.DEFAULT_PAGE)
+            else null
             noteListening(state.trackId, state.playing, download)
         }
         // Свой проигрыватель уступил странице (ChatMusic.yieldToPage не оповещает слушателей): снова музыка страницы.
@@ -620,11 +617,13 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
             return
         }
         val state = snapshot.state
-        // Трек не из кэша (адрес https) — прослушанный попадёт в кэш, как и музыка страницы.
-        val download = track.url.takeIf { it.startsWith("https://") }?.let { url ->
-            val known = panel.trackForId(track.id)
-            MusicDownload(track.id, url, track.title, track.artist, known?.album.orEmpty(), known?.tagCoverUrl ?: track.cover)
-        }
+        // Общий плеер может получить адрес из поиска по названию в переписке.
+        // Для кэша берём URL и теги из записи трека в списке музыки.
+        val known = panel.trackForId(track.id)
+        val stream = known?.currentStreamUrl().orEmpty()
+        val download = if (known != null && track.url.startsWith("https://") && stream.isNotEmpty())
+            MusicDownload.of(known, stream, pageUrlFor(known) ?: com.example.vkweb.media.MusicRecovery.DEFAULT_PAGE)
+        else null
         noteListening(track.id, state.playing, download)
         show(
             MediaState(

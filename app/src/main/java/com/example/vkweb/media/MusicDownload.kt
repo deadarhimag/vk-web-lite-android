@@ -39,7 +39,7 @@ data class MusicDownload(
             val id = json.optString("id").takeIf { com.example.vkweb.config.VkIds.isMediaId(it) } ?: return null
             val ok = json.optBoolean("ok", true)
             val url = SafeUrls.audio(json.optString("url"))
-            if (ok && url.isEmpty()) return null
+            if (ok && (url.isEmpty() || json.optString("sourceId") != id)) return null
             return MusicDownload(
                 id = id,
                 url = url,

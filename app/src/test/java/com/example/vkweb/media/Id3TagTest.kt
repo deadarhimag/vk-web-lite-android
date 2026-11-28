@@ -22,6 +22,12 @@ class Id3TagTest {
         return out.toByteArray()
     }
 
+    @Test(expected = IllegalStateException::class)
+    fun tagOnlyInputCannotBecomeACompletedMp3() {
+        val tagOnly = tagged("Старый", null, byteArrayOf())
+        Id3Tag.writeTagged(ByteArrayInputStream(tagOnly), ByteArrayOutputStream(), "Новый", "Исполнитель", "", null)
+    }
+
     @Test
     fun copyWithoutTagLeavesOnlyAudio() {
         val audio = mp3Frame + ByteArray(500) { it.toByte() }

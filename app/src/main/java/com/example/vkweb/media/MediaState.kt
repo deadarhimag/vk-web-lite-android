@@ -88,6 +88,7 @@ data class MediaState(
             return try {
                 val json = JSONObject(raw)
                 if (json.optString("type") != TYPE) return null
+                val trackId = json.optString("trackId").takeIf(com.example.vkweb.config.VkIds::isMediaId).orEmpty()
                 MediaState(
                     playing = json.optBoolean("playing"),
                     title = json.optString("title").trim().take(AppConfig.MAX_METADATA_LENGTH),
@@ -96,9 +97,10 @@ data class MediaState(
                     position = seconds(json.optDouble("position", 0.0)),
                     duration = seconds(json.optDouble("duration", 0.0)),
                     cover = coverOrEmpty(json.optString("cover")),
-                    trackId = json.optString("trackId").takeIf(com.example.vkweb.config.VkIds::isMediaId).orEmpty(),
+                    trackId = trackId,
                     trackAdded = if (json.has("trackAdded") && !json.isNull("trackAdded")) json.optBoolean("trackAdded") else null,
-                    audioUrl = SafeUrls.audio(json.optString("audioUrl")),
+                    audioUrl = if (trackId.isNotEmpty() && json.optString("audioTrackId") == trackId)
+                        SafeUrls.audio(json.optString("audioUrl")) else "",
                 )
             } catch (e: JSONException) {
                 null

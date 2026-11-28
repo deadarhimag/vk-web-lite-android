@@ -39,16 +39,21 @@ object Id3Tag {
         output.write(body)
     }
 
+    /** Подготовить MP3 с тегами для публикации. Поток без аудио сохранять нельзя. */
+    fun writeTagged(input: InputStream, output: OutputStream, title: String, artist: String, album: String, artwork: ByteArray?) {
+        write(output, title, artist, album, artwork)
+        check(copyWithoutTag(input, output) > 0) { "MP3 contains no audio" }
+    }
+
     /** Аудио из [input] без ID3v2 в начале (если он есть): новые теги остаются единственными. */
-    fun copyWithoutTag(input: InputStream, output: OutputStream) {
+    fun copyWithoutTag(input: InputStream, output: OutputStream): Long {
         val source = PushbackInputStream(input, HEADER)
         val header = ByteArray(HEADER)
         val count = readUpTo(source, header)
         val size = tagSize(header, count)
         if (size < 0) {
             if (count > 0) source.unread(header, 0, count)
-            source.copyTo(output)
-            return
+            return source.copyTo(output)
         }
         // Заголовок (10 байт) уже прочитан: пропускается остальное.
         var remaining = size.toLong() - count
@@ -59,7 +64,7 @@ object Id3Tag {
                 remaining--
             }
         }
-        source.copyTo(output)
+        return source.copyTo(output)
     }
 
     /**

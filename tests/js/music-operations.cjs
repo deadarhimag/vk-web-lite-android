@@ -12,6 +12,7 @@ function page() {
   const media = { paused: true, muted: true, currentTime: 0, currentSrc: 'blob:source', pause() { this.paused = true; } };
   const c = { playbackGeneration: 0, streamById: {}, streamIds: [], lastHlsLoad: null, pendingMusicDownload: null,
     cacheWorker: true, RESOLVE_WAIT_MS: 15000, Date: { now: () => now },
+    location: { href: 'https://m.vk.ru/audio' }, requestMissingMusicStreams() {},
     setTimeout: (fn, delay) => { const id = ++serial; timers.set(id, { fn, at: now + delay }); return id; },
     currentMedia: () => media, currentTrackId: () => '', isPlaylistPage: () => false, isSearchPage: () => false,
     musicStreamFor: id => c.streamById[id] || '',

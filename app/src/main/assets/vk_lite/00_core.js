@@ -258,10 +258,8 @@
     return best;
   }
 
-  /** Адрес звука играющего трека [id]: https-адрес плеера страницы, иначе известный поток трека ('' — нет). */
-  function audioUrlOf(media, id) {
-    var src = media ? String(media.currentSrc || media.src || '') : '';
-    if (src.indexOf('https://') === 0 && NetTap.onHost(src, 'audio')) return src;
+  /** Для кэша — только источник, уже привязанный к ID в данных трека. */
+  function audioUrlOf(id) {
     try { return id ? musicStreamFor(id) : ''; } catch (e) { return ''; }
   }
 
@@ -281,6 +279,7 @@
     var media = currentMedia();
     var position = media && isFinite(media.currentTime) ? Math.round(media.currentTime * 10) / 10 : 0;
     var duration = media && isFinite(media.duration) ? Math.round(media.duration * 10) / 10 : 0;
+    var audioUrl = audioUrlOf(nowFacts.id);
     var message = JSON.stringify({
       type: 'state',
       playing: playing,
@@ -296,9 +295,8 @@
       // 4.46: какой трек играет и добавлен ли он к себе — кнопка «добавить» в плеере приложения (50_music.js).
       trackId: nowFacts.id,
       trackAdded: nowFacts.added,
-      // Поток нужен приложению для локального кэша; принимаются только доверенные аудиохосты (SafeUrls.audio). Играет
-      // страница через MSE — у элемента адрес blob:, тогда — поток трека из ответа API (50_music.js, 4.95).
-      audioUrl: audioUrlOf(media, nowFacts.id)
+      audioUrl: audioUrl,
+      audioTrackId: audioUrl ? nowFacts.id : ''
     });
     if (message === lastSent) return;
 

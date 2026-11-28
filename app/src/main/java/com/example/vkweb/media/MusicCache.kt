@@ -382,13 +382,10 @@ object MusicCache {
                 temporary.delete()
             } else {
                 val target = File(directory(context), displayName(trackId, names.first, names.second))
-                index.remove(trackId)?.file?.takeIf { it != target }?.delete()
-                if (target.exists()) target.delete()
-                if (!temporary.renameTo(target)) {
-                    temporary.copyTo(target, overwrite = true)
-                    temporary.delete()
-                }
-                index[trackId] = CachedTrack(Uri.fromFile(target), target, target.length())
+                // .part и итоговый файл лежат в одной папке. При сбое не открываем частично записанный MP3.
+                if (!temporary.renameTo(target)) return false
+                index.put(trackId, CachedTrack(Uri.fromFile(target), target, target.length()))
+                    ?.file?.takeIf { it != target }?.delete()
             }
         }
         changed()

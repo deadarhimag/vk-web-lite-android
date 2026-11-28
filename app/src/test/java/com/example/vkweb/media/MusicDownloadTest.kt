@@ -11,7 +11,7 @@ class MusicDownloadTest {
     @Test
     fun prefersLargeCoverAndKeepsTags() {
         val d = MusicDownload.fromJson(JSONObject(
-            """{"id":"-1_2","url":"https://cs1.vkuseraudio.ru/a/b.mp3","title":"T","artist":"A","album":"Al",
+            """{"id":"-1_2","sourceId":"-1_2","url":"https://cs1.vkuseraudio.ru/a/b.mp3","title":"T","artist":"A","album":"Al",
                "cover":"https://sun9-1.userapi.com/s.jpg","coverLarge":"https://sun9-1.userapi.com/l.jpg"}""",
         ))!!
         assertEquals("https://sun9-1.userapi.com/l.jpg", d.coverUrl)
@@ -27,13 +27,26 @@ class MusicDownloadTest {
 
     @Test
     fun foreignStreamRejected() {
-        assertNull(MusicDownload.fromJson(JSONObject("""{"id":"1_2","url":"https://evil.example/a.mp3"}""")))
+        assertNull(MusicDownload.fromJson(JSONObject("""{"id":"1_2","sourceId":"1_2","url":"https://evil.example/a.mp3"}""")))
         assertNull(MusicDownload.fromJson(JSONObject("""{"id":"x","url":"https://cs1.vkuseraudio.ru/a.mp3"}""")))
     }
 
     @Test
+    fun sourceForAnotherTrackOrWithoutIdentityIsRejected() {
+        assertNull(MusicDownload.fromJson(JSONObject(
+            """{"id":"1_2","sourceId":"1_1","url":"https://cs1.vkuseraudio.ru/a.mp3"}""",
+        )))
+        val message = """{"type":"state","trackId":"1_2","audioUrl":"https://cs1.vkuseraudio.ru/a.mp3"}"""
+        assertEquals("", MediaState.fromJson(message)?.audioUrl)
+        val payload = JSONObject(message).put("audioTrackId", "1_1")
+        assertEquals("", MediaState.fromJson(payload.toString())?.audioUrl)
+        payload.put("audioTrackId", "1_2")
+        assertEquals("https://cs1.vkuseraudio.ru/a.mp3", MediaState.fromJson(payload.toString())?.audioUrl)
+    }
+
+    @Test
     fun hlsStreamAccepted() {
-        val d = MusicDownload.fromJson(JSONObject("""{"id":"1_2","url":"https://vd12.okcdn.ru/expires/1/a/video.m3u8"}"""))
+        val d = MusicDownload.fromJson(JSONObject("""{"id":"1_2","sourceId":"1_2","url":"https://vd12.okcdn.ru/expires/1/a/video.m3u8"}"""))
         assertEquals("https://vd12.okcdn.ru/expires/1/a/video.m3u8", d?.url)
     }
 

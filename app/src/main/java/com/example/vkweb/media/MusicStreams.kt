@@ -27,7 +27,7 @@ data class MusicStreams(
                 for (i in 0 until minOf(items.length(), BATCH)) {
                     val o = items.optJSONObject(i) ?: continue
                     val id = o.optString("id").takeIf(VkIds::isMediaId) ?: continue
-                    val url = SafeUrls.audio(o.optString("url"))
+                    val url = if (o.optString("sourceId") == id) SafeUrls.audio(o.optString("url")) else ""
                     if (url.isEmpty()) missing += id else urls[id] = url
                 }
             }
