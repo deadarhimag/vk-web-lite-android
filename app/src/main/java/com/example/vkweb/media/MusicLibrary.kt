@@ -23,6 +23,7 @@ data class MusicTrack(
     val coverLargeUrl: String = "",
     /** Expiry of the transient network URL; never applies to local audio files. */
     val streamExpiresAt: Long = 0L,
+    val streamObservedAt: Long = 0L,
 ) {
     fun currentStreamUrl(now: Long = System.currentTimeMillis()): String =
         if (StreamLifetime.isFresh(streamExpiresAt, now)) streamUrl else ""
@@ -75,6 +76,7 @@ data class MusicPayload(
                     val id = o.optString("id")
                     if (!VkIds.isMediaId(id)) continue
                     val cover = com.example.vkweb.config.SafeUrls.https(o.optString("cover"))
+                    val now = System.currentTimeMillis()
                     tracks += MusicTrack(
                         id = id,
                         title = o.optString("title").trim().take(MAX_TEXT),
@@ -83,7 +85,8 @@ data class MusicPayload(
                         coverUrl = cover,
                         added = o.optBoolean("added", true),
                         streamUrl = com.example.vkweb.config.SafeUrls.audio(o.optString("url")),
-                        streamExpiresAt = StreamLifetime.limit(o.optLong("streamExpiresAt"), System.currentTimeMillis()),
+                        streamExpiresAt = StreamLifetime.limit(o.optLong("streamExpiresAt"), now),
+                        streamObservedAt = StreamLifetime.observation(o.optLong("streamObservedAt"), now),
                         album = o.optString("album").trim().take(MAX_TEXT),
                         coverLargeUrl = com.example.vkweb.config.SafeUrls.https(o.optString("coverLarge")),
                     )

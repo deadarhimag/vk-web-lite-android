@@ -8,5 +8,7 @@ object StreamLifetime {
         val maximum = if (now > Long.MAX_VALUE - MAX_AGE_MS) Long.MAX_VALUE else now + MAX_AGE_MS
         return minOf(proposed, maximum)
     }
+    fun observation(at: Long, now: Long): Long = if (at in 1..now) at else 0L
+
     fun isFresh(until: Long, now: Long): Boolean = now >= 0 && until > now && until - now <= MAX_AGE_MS
 }

@@ -60,8 +60,7 @@ class MusicDownloadStarter(context: Context) {
         if (!CACHE_JOBS.add(id)) { batch?.onAlready(); return }
         val generation = download.cacheGeneration ?: MusicCache.currentGeneration()
         val cancelGeneration = download.cancellationGeneration ?: CANCELLED.get()
-        val expiresAt = download.streamExpiresAt.takeIf { it > 0L }
-            ?: StreamLifetime.limit(Long.MAX_VALUE, System.currentTimeMillis())
+        val expiresAt = download.streamExpiresAt
         QUEUED.incrementAndGet()
         notifyProgress()
         // Просьба человека — в фоне тоже: сервис держит процесс, пока очередь не опустеет.
@@ -72,7 +71,9 @@ class MusicDownloadStarter(context: Context) {
             try {
                 if (!recoveryIsCurrent(generation, cancelGeneration)) { batch?.onCancelled(); return@execute }
                 if (MusicCache.isCached(id)) { batch?.onAlready(); return@execute }
-                if (!StreamLifetime.isFresh(expiresAt, System.currentTimeMillis())) throw MusicRecovery.Expired()
+                val now = System.currentTimeMillis()
+                if (!StreamLifetime.isFresh(expiresAt, now) || REJECTED.contains(id, download.url, download.streamObservedAt, now))
+                    throw MusicRecovery.Expired()
                 val fetched = ReadRetry.run({ recoveryIsCurrent(generation, cancelGeneration) }, { temp.deleteAll() }) {
                     fetchMp3(download, temp)
                 }
@@ -83,6 +84,8 @@ class MusicDownloadStarter(context: Context) {
                 AppLog.i(LogTag.MEDIA, "трек сохранён в кэш", "номер" to id, "источник" to fetched.source, "просьба" to manual)
             } catch (error: Throwable) {
                 if (error is VirtualMachineError) throw error
+                if (error is MusicRecovery.HttpFailure && MusicRecovery.shouldRefresh(error, 0))
+                    REJECTED.record(id, download.url, System.currentTimeMillis())
                 if (error is ReadRetry.Cancelled || !recoveryIsCurrent(generation, cancelGeneration)) {
                     batch?.onCancelled()
                 } else if (MusicRecovery.shouldRefresh(error, download.refreshAttempt)) {
@@ -307,6 +310,7 @@ class MusicDownloadStarter(context: Context) {
         private val FAILED = ConcurrentHashMap<String, Int>()
         private val REFRESHING = ConcurrentHashMap<String, Triple<Long, Long, Long>>()
         private val RECOVERY_SEQUENCE = AtomicLong()
+        private val REJECTED = MusicRecovery.RejectedSources()
         private val NETWORK_COOLDOWN = RetryAfterGate()
         private val CANCELLED = AtomicLong()
         private val QUEUED = AtomicInteger()

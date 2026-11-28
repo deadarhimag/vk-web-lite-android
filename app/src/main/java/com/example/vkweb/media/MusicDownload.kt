@@ -24,22 +24,26 @@ data class MusicDownload(
     val cancellationGeneration: Long? = null,
     val manualRequest: Boolean? = null,
     val recoveryToken: Long = 0L,
+    val streamObservedAt: Long = 0L,
 ) {
     companion object {
         const val TYPE = "musicDownload"
         const val REASON_BUSY = "busy"
 
         /** Трек из списка экрана музыки. */
-        fun of(track: MusicTrack, url: String = track.currentStreamUrl(), pageUrl: String = MusicRecovery.DEFAULT_PAGE) =
-            MusicDownload(track.id, url, track.title, track.artist, track.album, track.tagCoverUrl,
-                pageUrl = MusicRecovery.page(pageUrl), streamExpiresAt = if (url == track.streamUrl) track.streamExpiresAt
-                else StreamLifetime.limit(Long.MAX_VALUE, System.currentTimeMillis()))
+        fun of(
+            track: MusicTrack, url: String = track.currentStreamUrl(), pageUrl: String = MusicRecovery.DEFAULT_PAGE,
+            expiresAt: Long = if (url == track.streamUrl) track.streamExpiresAt else 0L,
+            observedAt: Long = if (url == track.streamUrl) track.streamObservedAt else 0L,
+        ) = MusicDownload(track.id, url, track.title, track.artist, track.album, track.tagCoverUrl,
+            pageUrl = MusicRecovery.page(pageUrl), streamExpiresAt = expiresAt, streamObservedAt = observedAt)
 
-        fun fromJson(json: JSONObject): MusicDownload? {
+        fun fromJson(json: JSONObject, now: Long = System.currentTimeMillis()): MusicDownload? {
             val id = json.optString("id").takeIf { com.example.vkweb.config.VkIds.isMediaId(it) } ?: return null
             val ok = json.optBoolean("ok", true)
             val url = SafeUrls.audio(json.optString("url"))
-            if (ok && (url.isEmpty() || json.optString("sourceId") != id)) return null
+            val expiresAt = StreamLifetime.limit(json.optLong("expiresAt"), now)
+            if (ok && (url.isEmpty() || json.optString("sourceId") != id || expiresAt == 0L)) return null
             return MusicDownload(
                 id = id,
                 url = url,
@@ -50,7 +54,8 @@ data class MusicDownload(
                 ok = ok,
                 reason = json.optString("reason").take(20),
                 pageUrl = MusicRecovery.page(json.optString("pageUrl")),
-                streamExpiresAt = StreamLifetime.limit(Long.MAX_VALUE, System.currentTimeMillis()),
+                streamExpiresAt = expiresAt,
+                streamObservedAt = StreamLifetime.observation(json.optLong("observedAt"), now),
             )
         }
     }

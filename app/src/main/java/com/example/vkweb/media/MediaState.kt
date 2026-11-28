@@ -34,6 +34,8 @@ data class MediaState(
     val trackAdded: Boolean? = null,
     /** URL текущего аудиопотока; используется только для сохранения в локальный кэш. */
     val audioUrl: String = "",
+    val audioExpiresAt: Long = 0L,
+    val audioObservedAt: Long = 0L,
 ) {
     /** В плеере можно предложить «добавить к себе»: трек известен и его нет в музыке человека. */
     val canAddTrack: Boolean get() = trackId.isNotEmpty() && trackAdded == false
@@ -83,12 +85,15 @@ data class MediaState(
         )
 
         /** Сообщение от страницы. Данные чужие, поэтому проверяем формат и режем длину. */
-        fun fromJson(raw: String?): MediaState? {
+        fun fromJson(raw: String?, now: Long = System.currentTimeMillis()): MediaState? {
             if (raw.isNullOrEmpty()) return null
             return try {
                 val json = JSONObject(raw)
                 if (json.optString("type") != TYPE) return null
                 val trackId = json.optString("trackId").takeIf(com.example.vkweb.config.VkIds::isMediaId).orEmpty()
+                val expiresAt = StreamLifetime.limit(json.optLong("audioExpiresAt"), now)
+                val audioUrl = if (trackId.isNotEmpty() && json.optString("audioTrackId") == trackId && expiresAt > 0)
+                    SafeUrls.audio(json.optString("audioUrl")) else ""
                 MediaState(
                     playing = json.optBoolean("playing"),
                     title = json.optString("title").trim().take(AppConfig.MAX_METADATA_LENGTH),
@@ -99,8 +104,9 @@ data class MediaState(
                     cover = coverOrEmpty(json.optString("cover")),
                     trackId = trackId,
                     trackAdded = if (json.has("trackAdded") && !json.isNull("trackAdded")) json.optBoolean("trackAdded") else null,
-                    audioUrl = if (trackId.isNotEmpty() && json.optString("audioTrackId") == trackId)
-                        SafeUrls.audio(json.optString("audioUrl")) else "",
+                    audioUrl = audioUrl,
+                    audioExpiresAt = if (audioUrl.isNotEmpty()) expiresAt else 0L,
+                    audioObservedAt = if (audioUrl.isNotEmpty()) StreamLifetime.observation(json.optLong("audioObservedAt"), now) else 0L,
                 )
             } catch (e: JSONException) {
                 null

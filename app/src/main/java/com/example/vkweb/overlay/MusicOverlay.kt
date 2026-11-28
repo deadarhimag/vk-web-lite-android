@@ -470,7 +470,8 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
         if (ownPlayback == null) {
             val known = panel.trackForId(state.trackId)
             val download = if (known != null && state.audioUrl.isNotEmpty())
-                MusicDownload.of(known, state.audioUrl, pageUrlFor(known) ?: com.example.vkweb.media.MusicRecovery.DEFAULT_PAGE)
+                MusicDownload.of(known, state.audioUrl, pageUrlFor(known) ?: com.example.vkweb.media.MusicRecovery.DEFAULT_PAGE,
+                    state.audioExpiresAt, state.audioObservedAt)
             else null
             noteListening(state.trackId, state.playing, download)
         }

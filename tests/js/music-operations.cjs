@@ -13,10 +13,12 @@ function page() {
   const c = { playbackGeneration: 0, streamById: {}, streamIds: [], lastHlsLoad: null, pendingMusicDownload: null,
     cacheWorker: true, RESOLVE_WAIT_MS: 15000, Date: { now: () => now },
     location: { href: 'https://m.vk.ru/audio' }, window: {}, STREAMS_BATCH: 50, startResolveLookup() {}, VkApi: { ready: () => false },
-    acceptedOrder: {},
+    acceptedOrder: {}, streamFloors: {},
     setTimeout: (fn, delay) => { const id = ++serial; timers.set(id, { fn, at: now + delay }); return id; },
     currentMedia: () => media, currentTrackId: () => '', isPlaylistPage: () => false, isSearchPage: () => false,
-    musicStreamFor: (id, after) => !after || c.acceptedOrder[id] > after ? c.streamById[id] || '' : '',
+    musicStreamFor: id => !c.streamFloors[id] || c.acceptedOrder[id] > c.streamFloors[id] ? c.streamById[id] || '' : '',
+    musicStreamDetails: (id, url) => url ? { url, expiresAt: now + 300, observedAt: now } : null,
+    invalidateMusicStreams: (ids, force) => ids.filter(id => force.includes(id)).forEach(id => { c.streamFloors[id] = 1; }),
     trackElement: id => ({ id }), playElement: (row, id) => { c.playbackGeneration++; clicks.push(id); },
     MusicDiagnostics: { begin() {}, capture() {} }, traceMusic() {}, postToApp: value => posted.push(value),
     NetTap: { onHost: () => true, requestStamp: () => ({ order: 1 }) }, document: { addEventListener: (name, fn) => events.add(name), removeEventListener: name => events.delete(name) },
@@ -46,7 +48,7 @@ test('queued step of a superseded operation cannot click the next operation agai
 });
 test('forced recovery bypasses the known URL and reports the fresh URL with its operation', () => {
   const p = page(); p.c.streamById['1_2'] = 'old-address'; p.c.streamIds = ['1_2'];
-  p.resolve('refresh', ['1_2']); assert.equal(p.c.musicStreamFor('1_2'), 'old-address');
+  p.resolve('refresh', ['1_2']); assert.equal(p.c.musicStreamFor('1_2'), '');
   assert.equal(p.posted.length, 0);
   p.c.streamById['1_2'] = 'fresh-address'; p.c.acceptedOrder['1_2'] = 2; p.advance(200);
   assert.equal(p.posted[0].items[0].url, 'fresh-address'); assert.equal(p.posted[0].operation, 'refresh');

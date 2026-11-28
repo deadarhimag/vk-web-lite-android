@@ -32,4 +32,15 @@ class MusicRecoveryTest {
             assertEquals(MusicRecovery.DEFAULT_PAGE, MusicRecovery.page(it))
         }
     }
+    @Test
+    fun rejectedAddressCannotBeReusedFromTheOtherWindowButFreshEvidenceCan() {
+        val sources = MusicRecovery.RejectedSources()
+        sources.record("1_2", "old", 2000)
+        assertTrue(sources.contains("1_2", "old", 1500, 2010))
+        assertTrue(sources.contains("1_2", "old", 0, 2010))
+        assertFalse(sources.contains("1_2", "dash", 1500, 2010))
+        assertFalse(sources.contains("1_3", "old", 1500, 2010))
+        assertFalse(sources.contains("1_2", "old", 2001, 2010))
+        assertFalse(sources.contains("1_2", "old", 1500, 2000 + StreamLifetime.MAX_AGE_MS))
+    }
 }

@@ -280,6 +280,7 @@
     var position = media && isFinite(media.currentTime) ? Math.round(media.currentTime * 10) / 10 : 0;
     var duration = media && isFinite(media.duration) ? Math.round(media.duration * 10) / 10 : 0;
     var audioUrl = audioUrlOf(nowFacts.id);
+    var audioSource = audioUrl ? musicStreamDetails(nowFacts.id, audioUrl) : null;
     var message = JSON.stringify({
       type: 'state',
       playing: playing,
@@ -296,7 +297,9 @@
       trackId: nowFacts.id,
       trackAdded: nowFacts.added,
       audioUrl: audioUrl,
-      audioTrackId: audioUrl ? nowFacts.id : ''
+      audioTrackId: audioSource ? nowFacts.id : '',
+      audioExpiresAt: audioSource ? audioSource.expiresAt : 0,
+      audioObservedAt: audioSource ? audioSource.observedAt : 0
     });
     if (message === lastSent) return;
 

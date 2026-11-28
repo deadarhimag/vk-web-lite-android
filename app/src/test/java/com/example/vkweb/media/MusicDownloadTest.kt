@@ -11,9 +11,11 @@ class MusicDownloadTest {
     @Test
     fun prefersLargeCoverAndKeepsTags() {
         val d = MusicDownload.fromJson(JSONObject(
-            """{"id":"-1_2","sourceId":"-1_2","url":"https://cs1.vkuseraudio.ru/a/b.mp3","title":"T","artist":"A","album":"Al",
+            """{"id":"-1_2","sourceId":"-1_2","url":"https://cs1.vkuseraudio.ru/a/b.mp3","expiresAt":2000,"observedAt":950,"title":"T","artist":"A","album":"Al",
                "cover":"https://sun9-1.userapi.com/s.jpg","coverLarge":"https://sun9-1.userapi.com/l.jpg"}""",
-        ))!!
+        ), now = 1000)!!
+        assertEquals(2000L, d.streamExpiresAt)
+        assertEquals(950L, d.streamObservedAt)
         assertEquals("https://sun9-1.userapi.com/l.jpg", d.coverUrl)
         assertEquals("Al", d.album)
     }
@@ -40,14 +42,29 @@ class MusicDownloadTest {
         assertEquals("", MediaState.fromJson(message)?.audioUrl)
         val payload = JSONObject(message).put("audioTrackId", "1_1")
         assertEquals("", MediaState.fromJson(payload.toString())?.audioUrl)
-        payload.put("audioTrackId", "1_2")
-        assertEquals("https://cs1.vkuseraudio.ru/a.mp3", MediaState.fromJson(payload.toString())?.audioUrl)
+        payload.put("audioTrackId", "1_2").put("audioExpiresAt", 2000).put("audioObservedAt", 950)
+        val state = MediaState.fromJson(payload.toString(), now = 1000)!!
+        assertEquals("https://cs1.vkuseraudio.ru/a.mp3", state.audioUrl)
+        assertEquals(2000L, state.audioExpiresAt)
+        assertEquals(950L, state.audioObservedAt)
+        assertEquals("", MediaState.fromJson(payload.toString(), now = 2000)?.audioUrl)
     }
 
     @Test
     fun hlsStreamAccepted() {
-        val d = MusicDownload.fromJson(JSONObject("""{"id":"1_2","sourceId":"1_2","url":"https://vd12.okcdn.ru/expires/1/a/video.m3u8"}"""))
+        val d = MusicDownload.fromJson(JSONObject("""{"id":"1_2","sourceId":"1_2","url":"https://vd12.okcdn.ru/expires/1/a/video.m3u8","expiresAt":2000}"""), now = 1000)
         assertEquals("https://vd12.okcdn.ru/expires/1/a/video.m3u8", d?.url)
+    }
+
+    @Test
+    fun downloadDoesNotCreateALifetimeForAnUnrelatedOrExpiredUrl() {
+        val raw = JSONObject("""{"id":"1_2","sourceId":"1_2","url":"https://cs1.vkuseraudio.ru/a.mp3","expiresAt":1000}""")
+        assertNull(MusicDownload.fromJson(raw, now = 1000))
+        raw.remove("expiresAt")
+        assertNull(MusicDownload.fromJson(raw, now = 1000))
+        val track = MusicTrack("1_2", "T", "A", 1, "", streamUrl = "mp3", streamExpiresAt = 9000)
+        assertEquals(0L, MusicDownload.of(track, "dash").streamExpiresAt)
+        assertEquals(1700L, MusicDownload.of(track, "dash", expiresAt = 1700).streamExpiresAt)
     }
 
     @Test

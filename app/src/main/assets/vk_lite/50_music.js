@@ -39,6 +39,8 @@
   var streamById = {};
   var streamIds = [];
   var STREAM_MEMORY = 400;
+  var streamFloors = new Map();
+  var retiredStreamFloor = 0;
 
   // 4.45: продолжение после конца загруженного списка и «добавить к себе». Объявлены здесь, а не в своём разделе ниже:
   // разбор ответов (collectTracks) может прийти раньше, чем выполнится конец файла.
@@ -898,15 +900,36 @@
     return until;
   }
 
+  function musicStreamFloor(id) {
+    return Math.max(streamFloors.get(id) || 0, retiredStreamFloor);
+  }
+
+  function invalidateMusicStreams(ids, force) {
+    var affected = ids.filter(function (id) { return force.indexOf(id) !== -1; });
+    if (!affected.length) return;
+    var order = NetTap.requestStamp().order;
+    affected.forEach(function (id) {
+      streamFloors.delete(id);
+      streamFloors.set(id, order);
+      if (streamFloors.size > STREAM_MEMORY) {
+        var oldest = streamFloors.keys().next().value;
+        retiredStreamFloor = Math.max(retiredStreamFloor, streamFloors.get(oldest));
+        streamFloors.delete(oldest);
+      }
+    });
+  }
+
   function rememberStreams(id, streams, stamp) {
     if (!id || !streams || !streams.mp3 && !streams.hls && !streams.dash) return;
+    var floor = musicStreamFloor(id);
+    if (floor && (!stamp || stamp.order <= floor)) return;
     var known = streamById[id];
     if (stamp && known && stamp.order < known.lastOrder) return;
     if (!known) {
       streamIds.push(id);
       if (streamIds.length > STREAM_MEMORY) delete streamById[streamIds.shift()];
     }
-    var next = { until: {}, order: {} };
+    var next = { until: {}, order: {}, observed: {} };
     ['mp3', 'hls', 'dash'].forEach(function (kind) {
       var order = stamp ? stamp.order : 0;
       var oldOrder = known ? known.order[kind] || 0 : 0;
@@ -916,34 +939,50 @@
       if (replace) {
         next[kind] = url;
         next.order[kind] = order;
+        next.observed[kind] = stamp ? stamp.at : 0;
         next.until[kind] = streamDeadline(url, stamp ? stamp.at : Date.now());
       } else if (known && known[kind]) {
         next[kind] = known[kind];
         next.order[kind] = oldOrder;
         next.until[kind] = known.until[kind];
+        next.observed[kind] = known.observed[kind];
       }
     });
     next.lastOrder = Math.max(next.order.mp3 || 0, next.order.hls || 0, next.order.dash || 0);
     streamById[id] = next;
   }
 
-  /** Signed URLs are transient; local MP3 files have an independent lifetime. */
-  function musicStreamFor(id, after) {
+  /** Локальный файл не зависит от срока сетевого URL. */
+  function musicSourceFor(id, kinds, after) {
     var known = streamById[id];
-    if (!known || !known.until) return '';
-    var kinds = ['mp3', 'hls', 'dash'];
+    if (!known) return null;
+    var floor = Math.max(musicStreamFloor(id), after || 0);
+    var now = Date.now();
     for (var i = 0; i < kinds.length; i++) {
       var kind = kinds[i];
-      if (known[kind] && known.until[kind] > Date.now() && (!after || known.order[kind] > after)) return known[kind];
+      if (known[kind] && known.until[kind] > now && (!floor || known.order[kind] > floor)) {
+        return { url: known[kind], expiresAt: known.until[kind], observedAt: known.observed[kind] };
+      }
     }
-    return '';
+    return null;
+  }
+
+  function musicStreamFor(id, after) {
+    var source = musicSourceFor(id, ['mp3', 'hls', 'dash'], after);
+    return source ? source.url : '';
+  }
+
+  function musicStreamDetails(id, url) {
+    var source = musicSourceFor(id, ['mp3', 'hls', 'dash']);
+    return source && source.url === url ? source : null;
   }
 
   function publicMusicTrack(id) {
     var value = Object.assign({}, musicTracks[id]);
-    var known = streamById[id];
-    value.url = known && known.until && known.until.mp3 > Date.now() ? known.mp3 || '' : '';
-    value.streamExpiresAt = value.url ? known.until.mp3 : 0;
+    var source = musicSourceFor(id, ['mp3']);
+    value.url = source ? source.url : '';
+    value.streamExpiresAt = source ? source.expiresAt : 0;
+    value.streamObservedAt = source ? source.observedAt : 0;
     return value;
   }
 
@@ -1346,8 +1385,11 @@
   }
 
   function postMusicDownload(job, url, reason) {
+    var source = musicStreamDetails(job.id, url);
+    url = source ? source.url : "";
     postToApp({
       type: 'musicDownload', id: job.id, sourceId: url ? job.id : '', url: url || '', title: job.title || '', artist: job.artist || '',
+      expiresAt: source ? source.expiresAt : 0, observedAt: source ? source.observedAt : 0,
       pageUrl: location.href, album: job.album || '', cover: job.cover || '', coverLarge: job.coverLarge || '', ok: !!url, reason: reason || ''
     });
   }
@@ -1429,7 +1471,8 @@
   function postResolved(id, url, job) {
     traceMusic('результат поиска потока: id=' + id + ', найден=' + !!url);
     MusicDiagnostics.capture(url ? 'resolve-found' : 'resolve-missing');
-    postToApp({ type: 'musicStreams', byPlay: true, operation: job && job.operation || '', items: url ? [{ id: id, sourceId: id, url: url }] : [], missing: url ? [] : [id] });
+    var source = musicStreamDetails(id, url);
+    postToApp({ type: 'musicStreams', byPlay: true, operation: job && job.operation || '', items: source ? [{ id: id, sourceId: id, url: url, expiresAt: source.expiresAt, observedAt: source.observedAt }] : [], missing: source ? [] : [id] });
   }
 
   function musicPageGeneration() {
@@ -1442,10 +1485,6 @@
 
   function cancelMusicLookup(job) {
     if (job.lookup) job.lookup.abort();
-  }
-
-  function resolveStream(job, id) {
-    return musicStreamFor(id, job.force.indexOf(id) === -1 ? 0 : job.refreshAfter);
   }
 
   function resolveByPlaying(csv, extra) {
@@ -1466,13 +1505,12 @@
     if (pendingMusicDownload) { ids.forEach(function (id) { postResolved(id, '', { operation: operation }); }); return true; }
     playbackGeneration++;
     var force = Array.isArray(options.force) ? options.force.slice(0, STREAMS_BATCH).map(String) : [];
+    invalidateMusicStreams(ids, force);
     var media = currentMedia();
     playResolve = {
       operation: operation,
       pageUrl: location.href,
       pageGeneration: musicPageGeneration(),
-      force: force,
-      refreshAfter: force.length ? NetTap.requestStamp().order : 0,
       ids: ids,
       at: 0,
       current: '',
@@ -1494,7 +1532,7 @@
     if (!job || expected && expected !== job || !resolvePageCurrent(job)) return;
     if (job.at >= job.ids.length) { finishResolve(job); return; }
     var id = job.ids[job.at];
-    var known = resolveStream(job, id);
+    var known = musicStreamFor(id);
     if (known) {
       postResolved(id, known, job);
       job.at++;
@@ -1518,7 +1556,7 @@
     if (playResolve !== job || job.current !== id || !resolvePageCurrent(job)) return;
     var media = currentMedia();
     if (media) media.muted = true;
-    var url = resolveStream(job, id);
+    var url = musicStreamFor(id);
     if (!url) startResolveLookup(job);
     if (!job.diagnosed && Date.now() - job.startedAt >= 5000) {
       job.diagnosed = true;
@@ -1639,7 +1677,8 @@
       var missing = [];
       ids.forEach(function (id) {
         var url = musicStreamFor(id);
-        if (url) items.push({ id: id, sourceId: id, url: url }); else missing.push(id);
+        var source = musicStreamDetails(id, url);
+        if (source) items.push({ id: id, sourceId: id, url: url, expiresAt: source.expiresAt, observedAt: source.observedAt }); else missing.push(id);
       });
       postToApp({ type: 'musicStreams', items: items, missing: missing });
     };
@@ -1656,7 +1695,7 @@
 
   function startResolveLookup(job) {
     if (job.lookup || !VkApi.ready()) return;
-    var unknown = job.ids.slice(job.at).filter(function (id) { return !resolveStream(job, id); });
+    var unknown = job.ids.slice(job.at).filter(function (id) { return !musicStreamFor(id); });
     requestMusicStreams(job, unknown, function () { return playResolve === job; });
   }
 

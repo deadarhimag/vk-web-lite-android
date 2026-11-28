@@ -272,15 +272,17 @@ object MusicCacheWorker {
         if (!streams.byPlay || streams.operation != epoch.token) return
         val starter = MusicDownloadStarter(context)
         var accepted = false
-        streams.urls.forEach { (id, url) ->
+        streams.sources.forEach { (id, source) ->
             if (epoch.take(streams.operation, id)) inFlight.remove(id)?.let { job ->
                 accepted = true
                 val recovery = job.recovery
                 if (!job.isCurrent() || recovery != null && !MusicDownloadStarter.recoveryIsCurrent(
                         recovery.cacheGeneration!!, recovery.cancellationGeneration!!)) job.batch.onCancelled()
                 else {
-                    val download = recovery?.copy(url = url, streamExpiresAt = StreamLifetime.limit(Long.MAX_VALUE, System.currentTimeMillis()))
-                        ?: MusicDownload.of(job.track, url, job.pageUrl).copy(cacheGeneration = job.cacheGeneration,
+                    val download = recovery?.copy(
+                        url = source.url, streamExpiresAt = source.expiresAt, streamObservedAt = source.observedAt,
+                    ) ?: MusicDownload.of(job.track, source.url, job.pageUrl, source.expiresAt, source.observedAt)
+                        .copy(cacheGeneration = job.cacheGeneration,
                             cancellationGeneration = job.cancellationGeneration)
                     starter.cache(download, job.batch)
                 }
@@ -365,7 +367,7 @@ object MusicCacheWorker {
         channel.onRaw(DumpRecorder.TYPE) { record ->
             if (settings.collectDump) DumpRecorder.get(context).appendRaw(record, "кэш музыки")
         }
-        channel.on(MusicStreams.TYPE, MusicStreams::fromJson, ::onStreams)
+        channel.on(MusicStreams.TYPE, { MusicStreams.fromJson(it) }, ::onStreams)
         bridge = channel
         channel.install(page)
         page.webViewClient = object : WebViewClient() {

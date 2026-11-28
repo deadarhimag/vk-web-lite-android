@@ -22,7 +22,7 @@ function page() {
   let at = 100000, order = 0, selected = '', onRequest, listener;
   const c = {
     Date: { now: () => at }, URL, AbortController, streamById: {}, streamIds: [], STREAM_MEMORY: 20, playbackGeneration: 0,
-    musicTracks: {}, pendingMusicDownload: null, DOWNLOAD_WAIT_MS: 18000, RESOLVE_WAIT_MS: 15000,
+    streamFloors: new Map(), retiredStreamFloor: 0, musicTracks: {}, pendingMusicDownload: null, DOWNLOAD_WAIT_MS: 18000, RESOLVE_WAIT_MS: 15000,
     cacheWorker: true, CONFIG: { bridge: 'Bridge' }, location: { href: 'https://m.vk.ru/audio' },
     window: { Bridge: { postMessage: value => out.push(JSON.parse(value)) } },
     navigator: { mediaSession: { metadata: { title: 'A', artist: 'Artist A' } } },
@@ -42,7 +42,7 @@ function page() {
   vm.createContext(c);
   vm.runInContext([
     between(musicSource, '  function apiNumber(', '  function apiAudioList('),
-    between(musicSource, '  function apiStreams(', '  function publicMusicTrack('),
+    between(musicSource, '  function apiStreams(', '  function rememberApiAudio('),
     between(musicSource, '  function collectApiStreams(', '  // Плеер страницы получает адрес'),
     between(musicSource, '  function postMusicDownload(', '  // Поиск мог полностью загрузить новую страницу'),
   ].join('\n'), c);
@@ -293,4 +293,106 @@ test('return to the same URL invalidates standalone and hidden batches before a 
     p.advance(600);
     assert(p.out.some(x => (x.items || []).some(item => item.url === sourceB)));
   }
+});
+
+const refresh = (p, id = B) => p.c.resolveByPlaying(id, JSON.stringify({ operation: 'refresh', force: [id] }));
+
+test('ordinary lookup uses the recovered DASH instead of the rejected MP3', () => {
+  const p = page();
+  p.c.onAudioApi('', {}, [p.audio(B, staleB)], p.c.NetTap.requestStamp());
+  refresh(p);
+  const dash = 'https://cs1.vkuseraudio.ru/b.mpd';
+  p.requests[0].callback(null, [p.audio(B, dash, 'dash')]);
+  p.advance(180);
+  assert.equal(p.out.find(x => x.operation === 'refresh').items[0].url, dash);
+  assert.equal(p.c.musicStreamFor(B), dash);
+});
+
+test('failed recovery leaves the rejected MP3 unavailable to ordinary lookup', () => {
+  const p = page();
+  p.c.onAudioApi('', {}, [p.audio(B, staleB)], p.c.NetTap.requestStamp());
+  refresh(p);
+  p.requests[0].callback('fixture error');
+  p.advance(16000);
+  assert.equal(p.out.find(x => x.operation === 'refresh').items.length, 0);
+  assert.equal(p.c.musicStreamFor(B), '');
+});
+
+test('successful recovery accepts the same URL with new evidence and preserves the absolute deadline', () => {
+  const p = page();
+  p.c.onAudioApi('', {}, [p.audio(B, sourceB)], p.c.NetTap.requestStamp());
+  p.advance(100);
+  refresh(p);
+  p.advance(50);
+  p.requests[0].callback(null, [p.audio(B, sourceB)]);
+  p.advance(150);
+  const item = p.out.find(x => x.operation === 'refresh').items[0];
+  assert.equal(item.expiresAt, 400100);
+  assert.equal(item.observedAt, 100100);
+  p.c.requestMusicDownload(B);
+  assert.equal(p.out.at(-1).expiresAt, item.expiresAt);
+  p.advance(299800);
+  assert.equal(p.c.musicStreamFor(B), '');
+});
+
+test('new alternatives survive format switching, but pre-recovery MP3 is withheld from snapshots', () => {
+  const p = page();
+  const dash = 'https://cs1.vkuseraudio.ru/b.mpd';
+  const hls = 'https://cs1.vkuseraudio.ru/b.m3u8';
+  p.c.musicTracks[B] = { id: B };
+  p.c.onAudioApi('', {}, [p.audio(B, staleB), p.audio(A, sourceA)], p.c.NetTap.requestStamp());
+  refresh(p);
+  const both = p.audio(B, dash, 'dash');
+  both.audio_streams.push({ format: 'hls', url: hls });
+  p.requests[0].callback(null, [both]);
+  p.advance(160);
+  assert.equal(p.c.musicStreamFor(B), hls);
+  assert.equal(p.c.publicMusicTrack(B).url, '');
+  assert.equal(p.c.musicStreamFor(A), sourceA);
+  p.select(B);
+  p.c.report();
+  assert.equal(p.out.at(-1).audioUrl, hls);
+  assert.equal(p.out.at(-1).audioExpiresAt, 400000);
+  p.c.resolveStreams(B);
+  assert.equal(p.out.at(-1).items[0].url, hls);
+  p.advance(160);
+  refresh(p);
+  p.requests[1].callback(null, [p.audio(B, sourceB)]);
+  p.advance(160);
+  assert.equal(p.c.publicMusicTrack(B).url, sourceB);
+});
+
+test('cancellation and source eviction do not reopen DOM or an older in-flight response', () => {
+  const p = page();
+  const old = p.c.NetTap.requestStamp();
+  p.c.onAudioApi('', {}, [p.audio(B, staleB)], old);
+  refresh(p);
+  p.c.stopResolveByPlaying();
+  p.requests[0].callback(null, [p.audio(B, sourceB)]);
+  for (let id = 10; id < 31; id++) {
+    p.c.rememberStreams('1_' + id, { mp3: sourceA });
+  }
+  assert.equal(p.c.streamById[B], undefined);
+  p.c.rememberStreams(B, { mp3: staleB });
+  p.c.onAudioApi('', {}, [p.audio(B, staleB)], old);
+  assert.equal(p.c.musicStreamFor(B), '');
+  p.c.onAudioApi('', {}, [p.audio(B, sourceB)], p.c.NetTap.requestStamp());
+  assert.equal(p.c.musicStreamFor(B), sourceB);
+});
+
+test('capacity pressure in the recovery fences still cannot admit an evicted rejection', () => {
+  const p = page();
+  p.c.STREAM_MEMORY = 2;
+  const old = p.c.NetTap.requestStamp();
+  p.c.rememberStreams(B, { mp3: staleB }, old);
+  p.c.invalidateMusicStreams([B], [B]);
+  p.c.invalidateMusicStreams([A], [A]);
+  p.c.invalidateMusicStreams([C], [C]);
+  assert.equal(p.c.streamFloors.size, 2);
+  assert(!p.c.streamFloors.has(B));
+  p.c.rememberStreams(B, { mp3: staleB }, old);
+  p.c.rememberStreams(B, { mp3: staleB });
+  assert.equal(p.c.musicStreamFor(B), '');
+  p.c.rememberStreams(B, { mp3: sourceB }, p.c.NetTap.requestStamp());
+  assert.equal(p.c.musicStreamFor(B), sourceB);
 });

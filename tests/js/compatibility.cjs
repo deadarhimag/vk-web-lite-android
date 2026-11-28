@@ -125,6 +125,7 @@ test('semantic current markers confirm one track and reject two active identitie
 
 function streams() {
   const p = page(); p.c.streamById = {}; p.c.streamIds = []; p.c.STREAM_MEMORY = 2; p.c.musicTracks = { '1_2': { id: '1_2', url: 'stale' } };
+  p.c.streamFloors = new Map(); p.c.retiredStreamFloor = 0;
   p.c.NetTap = { onHost: value => /^https:\/\/cs1\.vkuseraudio\.ru\//.test(value) };
   const start = music.indexOf('  function streamDeadline('), end = music.indexOf('\n  function rememberApiAudio(', start);
   vm.runInContext(music.slice(start, end), p.c); return p;

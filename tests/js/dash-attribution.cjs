@@ -14,7 +14,7 @@ const CDN = 'https://cs1.vkuseraudio.ru/';
 function page() {
   const timers = [], stages = []; let onRequest, listener;
   const c = { playbackGeneration: 0, musicTracks: { '1_2': { title: 'one', artist: 'artist' } }, musicHint: { id: '1_2' },
-    streamById: {}, streamIds: [], STREAM_MEMORY: 20, pendingMusicDownload: null,
+    streamById: {}, streamIds: [], STREAM_MEMORY: 20, streamFloors: new Map(), retiredStreamFloor: 0, pendingMusicDownload: null,
     document: { querySelector: () => null }, navigator: { mediaSession: { metadata: null } },
     norm: s => String(s).toLowerCase().trim(), Date: { now: () => 100000 }, URL,
     setTimeout: fn => timers.push(fn), report() {},
