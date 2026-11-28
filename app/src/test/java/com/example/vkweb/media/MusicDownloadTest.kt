@@ -29,19 +29,19 @@ class MusicDownloadTest {
 
     @Test
     fun foreignStreamRejected() {
-        assertNull(MusicDownload.fromJson(JSONObject("""{"id":"1_2","sourceId":"1_2","url":"https://evil.example/a.mp3"}""")))
-        assertNull(MusicDownload.fromJson(JSONObject("""{"id":"x","url":"https://cs1.vkuseraudio.ru/a.mp3"}""")))
+        assertNull(MusicDownload.fromJson(JSONObject("""{"id":"1_2","sourceId":"1_2","expiresAt":2000,"url":"https://evil.example/a.mp3"}"""), now = 1000))
+        assertNull(MusicDownload.fromJson(JSONObject("""{"id":"x","sourceId":"x","expiresAt":2000,"url":"https://cs1.vkuseraudio.ru/a.mp3"}"""), now = 1000))
     }
 
     @Test
     fun sourceForAnotherTrackOrWithoutIdentityIsRejected() {
         assertNull(MusicDownload.fromJson(JSONObject(
-            """{"id":"1_2","sourceId":"1_1","url":"https://cs1.vkuseraudio.ru/a.mp3"}""",
-        )))
-        val message = """{"type":"state","trackId":"1_2","audioUrl":"https://cs1.vkuseraudio.ru/a.mp3"}"""
-        assertEquals("", MediaState.fromJson(message)?.audioUrl)
+            """{"id":"1_2","sourceId":"1_1","expiresAt":2000,"url":"https://cs1.vkuseraudio.ru/a.mp3"}""",
+        ), now = 1000))
+        val message = """{"type":"state","trackId":"1_2","audioExpiresAt":2000,"audioUrl":"https://cs1.vkuseraudio.ru/a.mp3"}"""
+        assertEquals("", MediaState.fromJson(message, now = 1000)?.audioUrl)
         val payload = JSONObject(message).put("audioTrackId", "1_1")
-        assertEquals("", MediaState.fromJson(payload.toString())?.audioUrl)
+        assertEquals("", MediaState.fromJson(payload.toString(), now = 1000)?.audioUrl)
         payload.put("audioTrackId", "1_2").put("audioExpiresAt", 2000).put("audioObservedAt", 950)
         val state = MediaState.fromJson(payload.toString(), now = 1000)!!
         assertEquals("https://cs1.vkuseraudio.ru/a.mp3", state.audioUrl)

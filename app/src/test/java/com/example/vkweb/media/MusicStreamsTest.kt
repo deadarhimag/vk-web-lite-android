@@ -9,8 +9,8 @@ class MusicStreamsTest {
     @Test
     fun foreignAndMissingStreamsAreMissing() {
         val s = MusicStreams.fromJson(JSONObject(
-            """{"items":[{"id":"1_1","sourceId":"1_1","expiresAt":5000,"observedAt":900,"url":"https://cs1.vkuseraudio.ru/a.mp3"},{"id":"1_2","sourceId":"1_2","url":"https://evil.example/b.mp3"},
-               {"id":"bad","sourceId":"bad","url":"https://cs1.vkuseraudio.ru/c.mp3"}],"missing":["1_3","1_3","x"]}""",
+            """{"items":[{"id":"1_1","sourceId":"1_1","expiresAt":5000,"observedAt":900,"url":"https://cs1.vkuseraudio.ru/a.mp3"},{"id":"1_2","sourceId":"1_2","expiresAt":5000,"url":"https://evil.example/b.mp3"},
+               {"id":"bad","sourceId":"bad","expiresAt":5000,"url":"https://cs1.vkuseraudio.ru/c.mp3"}],"missing":["1_3","1_3","x"]}""",
         ), now = 1000)
         assertEquals(mapOf("1_1" to MusicStreamSource("https://cs1.vkuseraudio.ru/a.mp3", 5000, 900)), s.sources)
         assertEquals(listOf("1_2", "1_3"), s.missing)
@@ -21,9 +21,9 @@ class MusicStreamsTest {
     fun unknownOrDifferentSourceIdentityCannotReachCacheWorker() {
         val result = MusicStreams.fromJson(JSONObject(
             """{"byPlay":true,"operation":"job","items":[
-                {"id":"1_1","sourceId":"1_2","url":"https://cs1.vkuseraudio.ru/a.mp3"},
-                {"id":"1_2","url":"https://cs1.vkuseraudio.ru/b.mp3"}]}""",
-        ))
+                {"id":"1_1","sourceId":"1_2","expiresAt":5000,"url":"https://cs1.vkuseraudio.ru/a.mp3"},
+                {"id":"1_2","expiresAt":5000,"url":"https://cs1.vkuseraudio.ru/b.mp3"}]}""",
+        ), now = 1000)
         assertEquals(emptyMap<String, MusicStreamSource>(), result.sources)
         assertEquals(listOf("1_1", "1_2"), result.missing)
         assertEquals("job", result.operation)
