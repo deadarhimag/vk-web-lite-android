@@ -222,10 +222,13 @@
   function pageEpoch() {
     return window.__vkCompat && typeof window.__vkCompat.generation === 'function' ? window.__vkCompat.generation() : location.pathname + location.search;
   }
-  function deliver(targets, url, body, text, source, route) {
+  var requestOrder = 0;
+  function requestStamp() { return { order: ++requestOrder, at: Date.now(), route: pageEpoch() }; }
+
+  function deliver(targets, url, body, text, source, route, stamp) {
     for (var i = 0; i < targets.length; i++) {
       if ((targets[i].samePage || targets[i].samePageApi && isApiUrl(url)) && route != null && route !== pageEpoch()) continue;
-      try { targets[i].onText(url, body, text, source); } catch (e) { /* ошибку своего разбора подписчик показывает сам */ }
+      try { targets[i].onText(url, body, text, source, stamp); } catch (e) { /* ошибку своего разбора подписчик показывает сам */ }
     }
   }
 
@@ -411,7 +414,7 @@
           authEvent(ok ? 'info' : 'warn', ok ? 'данные входа: свежий токен получен — повтор ' + method : 'данные входа: свежего токена страница не дала — ' + method + ' не выполнен');
           if (ok) api(method, params, done, true, options);
           else done('ошибка API 5: данные входа устарели, свежих страница не дала');
-        });
+        }, options && options.signal);
         return;
       }
       if (err && err.error_code === 5 && auth === used) dropAuth();
@@ -419,9 +422,10 @@
     }, function (e) { done('сеть: ' + (e && e.message ? e.message : String(e))); });
   }
 
-  function waitAuth(cb) {
+  function waitAuth(cb, signal) {
     var steps = 0;
     (function tick() {
+      if (signal && signal.aborted) return;
       if (auth && authValid(auth)) { cb(true); return; }
       if (++steps > AUTH_WAIT_STEPS) { cb(false); return; }
       setTimeout(tick, AUTH_WAIT_STEP_MS);
@@ -434,7 +438,8 @@
     window.fetch = function (input, init) {
       try { captureAuth(typeof input === 'string' ? input : (input && input.url) || '', bodyText(init && init.body)); } catch (e) { /* без данных входа */ }
       var url = typeof input === 'string' ? input : (input && input.url) || '';
-      var route = pageEpoch();
+      var stamp = requestStamp();
+      var route = stamp.route;
       var skipPageApi = ownCall && init && init.vkSkipPageApi === true;
       notifyRequest(url, 'fetch');
       var result = original.apply(this, arguments);
@@ -458,14 +463,14 @@
           readPlaylist(r).then(function (value) {
             record(info, value.text.length, false);
             responseInfo(url, 'fetch', { payload: value.kind });
-            if (value.text) deliver(targets, url, body, value.text, 'fetch', route);
+            if (value.text) deliver(targets, url, body, value.text, 'fetch', route, stamp);
           });
           return;
         }
         r.clone().text().then(function (text) {
           record(info, text.length, false);
           responseInfo(url, 'fetch', { payload: payloadKind(text.slice(0, 256)) });
-          deliver(targets, url, body, text, 'fetch', route);
+          deliver(targets, url, body, text, 'fetch', route, stamp);
         }, function () { record(info, 0, true); });
       }, function () { record(info, 0, true); responseInfo(url, 'fetch', { status: 0, mode: 'rejected' }); });
       return result; // ответ странице отдаём как есть
@@ -483,7 +488,7 @@
     proto.send = function (body) {
       // Объект XHR могут использовать повторно (open → send → open → send): адрес и тело берутся на момент ответа.
       this.__vkTapBody = bodyText(body);
-      this.__vkTapRoute = pageEpoch();
+      this.__vkTapStamp = requestStamp();
       try { captureAuth(this.__vkTapUrl || '', this.__vkTapBody); } catch (e) { /* без данных входа */ }
       notifyRequest(this.__vkTapUrl || '', 'xhr');
       if (!this.__vkTapped) {
@@ -491,7 +496,8 @@
         this.addEventListener('load', function () {
           try {
             var url = this.__vkTapUrl || '';
-            var route = this.__vkTapRoute;
+            var stamp = this.__vkTapStamp;
+            var route = stamp && stamp.route;
             var info = describe(url, 'xhr');
             var rt = this.responseType;
             var text = (rt === '' || rt === 'text') ? this.responseText : (rt === 'json' ? null : '');
@@ -508,7 +514,7 @@
               var kind = payloadKind(prefix);
               responseInfo(url, 'xhr', { payload: binary.byteLength > MAX_PLAYLIST_BYTES ? 'limit' : kind });
               if (binary.byteLength <= MAX_PLAYLIST_BYTES && (kind === 'hls' || kind === 'dash')) {
-                deliver(binaryTargets, url, this.__vkTapBody || '', decodeBytes(binary), 'xhr', route);
+                deliver(binaryTargets, url, this.__vkTapBody || '', decodeBytes(binary), 'xhr', route, stamp);
               }
             } else if (binaryTargets.length && rt === 'blob' && this.response && this.response.size <= MAX_PLAYLIST_BYTES &&
                 typeof this.response.text === 'function') {
@@ -516,13 +522,13 @@
               this.response.text().then(function (value) {
                 var kind = payloadKind(value.slice(0, 256));
                 responseInfo(url, 'xhr', { payload: kind });
-                if (kind === 'hls' || kind === 'dash') deliver(binaryTargets, url, requestBody, value, 'xhr', route);
+                if (kind === 'hls' || kind === 'dash') deliver(binaryTargets, url, requestBody, value, 'xhr', route, stamp);
               }, function () {});
             }
             record(info, text ? text.length : 0, failed, this.status);
             if (targets.length && typeof text === 'string' && text) {
               responseInfo(url, 'xhr', { payload: payloadKind(text.slice(0, 256)) });
-              deliver(targets, url, this.__vkTapBody || '', text, 'xhr', route);
+              deliver(targets, url, this.__vkTapBody || '', text, 'xhr', route, stamp);
             }
           } catch (e) { /* чужой ответ не ломает страницу */ }
         });
@@ -576,6 +582,7 @@
       install: install,
       /** Вызов API от имени страницы: api(method, params, done(ошибка, ответ)). */
       api: api,
+      requestStamp: requestStamp,
       apiReady: function () { return !!auth && authValid(auth); },
       /** События данных входа для журнала окна: fn({level, message}); накопленные до подписки — сразу. */
       onAuthEvent: function (fn) {

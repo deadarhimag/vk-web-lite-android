@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const code = fs.readFileSync(path.join(__dirname, '../../app/src/main/assets/shared/net_tap.js'), 'utf8');
 const url = 'https://cs1.vkuseraudio.ru/source?token=PRIVATE';
 const playlist = '#EXTM3U\n#EXTINF:10,\nsegment.ts\n#EXT-X-ENDLIST\n';
-function page(response, compatibility = false) {
+function page(response, compatibility = false, auth = null) {
   const selected = [], normal = [], metadata = [];
   const promise = Promise.resolve(response);
   class Xhr {
@@ -22,6 +22,7 @@ function page(response, compatibility = false) {
     const next = new URL(target, c.location.href); c.location.href = next.href;
     c.location.pathname = next.pathname; c.location.search = next.search; return 17;
   } };
+  if (auth) c.window.localStorage = { getItem: () => JSON.stringify(auth) };
   vm.createContext(c);
   if (compatibility) vm.runInContext(fs.readFileSync(path.join(__dirname, '../../app/src/main/assets/shared/compat.js'), 'utf8'), c);
   vm.runInContext(code, c);
@@ -35,6 +36,25 @@ async function flush() { for (let i = 0; i < 25; i++) await new Promise(resolve 
 let passed = 0;
 async function test(name, run) { await run(); passed++; console.log('PASS', name); }
 (async () => {
+  await test('owned lookup reaches only its callback while normal audio requests reach page listeners', async () => {
+    const api = 'https://api.vk.ru/method/';
+    const response = new Response(JSON.stringify({ response: [{ id: 2 }] }), { headers: { 'content-type': 'application/json' } });
+    const p = page(response, true, { base: api, token: 'synthetic-test-value', savedAt: Date.now() });
+    const stamps = [];
+    p.tap.listen({ samePageApi: true, wants: candidate => candidate === api + 'audio.getById',
+      onText: (u, b, t, transport, stamp) => stamps.push(stamp) });
+    await p.c.window.fetch(api + 'audio.getById');
+    await flush();
+    assert.equal(stamps.length, 1);
+    assert(stamps[0].order > 0);
+    const answer = await new Promise((resolve, reject) => {
+      p.tap.api('audio.getById', { audios: '1_2' }, (err, value) => err ? reject(Error(err)) : resolve(value),
+        false, { skipPageApi: true });
+    });
+    await flush();
+    assert.equal(answer[0].id, 2);
+    assert.equal(stamps.length, 1);
+  });
   await test('binary MIME HLS is observed without changing fetch promise or page response', async () => {
     const response = new Response(playlist, { headers: { 'content-type': 'application/octet-stream' } });
     const p = page(response); assert.equal(p.c.window.fetch(url), p.promise);

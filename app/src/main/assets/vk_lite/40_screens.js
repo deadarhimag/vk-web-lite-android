@@ -222,13 +222,13 @@
       return canonical ? [{ method: method, params: parseParams(body), body: canonical }] : [];
     }
 
-    function deliver(listeners, calls) {
+    function deliver(listeners, calls, stamp) {
       listeners.forEach(function (l) {
         var changed = false;
         calls.forEach(function (c) {
           if (!l.methods.test(c.method)) return;
           try {
-            var accepted = l.onCall(c.method, c.params, c.body);
+            var accepted = l.onCall(c.method, c.params, c.body, stamp);
             changed = accepted || changed;
             Diag.debug((accepted ? 'ответ принят: ' : 'ответ пропущен (не тот список или не те параметры): ') + c.method);
           } catch (e) {
@@ -243,7 +243,7 @@
       });
     }
 
-    function onApiText(url, body, text) {
+    function onApiText(url, body, text, stamp) {
       var listeners = apiListeners.filter(isActive);
       if (!listeners.length) return;
       var m = API_METHOD.exec(String(url));
@@ -252,16 +252,16 @@
       if (method !== 'batch.call' && !listeners.some(function (l) { return l.methods.test(method); })) return;
       var data = window.__vkCompat.parse(text);
       if (!data) return;
-      deliver(listeners, callsOf(method, body, data));
+      deliver(listeners, callsOf(method, body, data), stamp);
     }
 
-    function onText(url, body, text) {
+    function onText(url, body, text, stamp) {
       if (typeof text !== 'string') return;
       textListeners.forEach(function (l) {
         if (!isActive(l)) return;
-        try { l.onText(url, body, text); } catch (e) { Diag.warn('ошибка разбора ответа: ' + Diag.errorText(e)); }
+        try { l.onText(url, body, text, stamp); } catch (e) { Diag.warn('ошибка разбора ответа: ' + Diag.errorText(e)); }
       });
-      onApiText(url, body, text);
+      onApiText(url, body, text, stamp);
     }
 
     /** Данные, вшитые в страницу (window.cur.apiPrefetchCache): первая порция иногда приходит так. */
@@ -282,7 +282,7 @@
     NetTap.listen({
       samePageApi: true,
       active: anyActive,
-      onText: function (url, body, text) { onText(url, body, text); }
+      onText: function (url, body, text, source, stamp) { onText(url, body, text, stamp); }
     });
 
     return {

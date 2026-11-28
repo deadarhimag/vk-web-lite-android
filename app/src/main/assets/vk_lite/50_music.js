@@ -546,14 +546,14 @@
     return window.vk && window.vk.id ? apiNumber(window.vk.id) : 0;
   }
 
-  function rememberTupleStream(id, t) {
+  function rememberTupleStream(id, t, stamp) {
     var url = unmaskAudioUrl(t[2], vkIdOf(t));
     if (!url) return;
     var streams = /\.m3u8(\?|$)/i.test(url) ? { hls: url } : /\.mpd(\?|$)/i.test(url) ? { dash: url } : { mp3: url };
-    rememberStreams(id, streams);
+    rememberStreams(id, streams, stamp);
   }
 
-  function rememberTrack(t) {
+  function rememberTrack(t, stamp) {
     // Список поиска собран из ответа API: кортежи в вёрстке этой страницы — её подборки, а не найденное.
     if (apiSearchKey && apiSearchKey === musicListKey) return false;
     var id = t[1] + '_' + t[0];
@@ -562,7 +562,7 @@
     var mine = typeof t[11] === 'string' && t[11].indexOf(MY_AUDIOS) !== -1;
     // На главной — только «Мои треки» (без рекомендаций); на странице плейлиста — все его треки.
     if (!known && !mine && isMyAudiosPage()) return false;
-    rememberTupleStream(id, t);
+    rememberTupleStream(id, t, stamp);
     musicTracks[id] = {
       id: id,
       title: plainText(t[3]),
@@ -580,12 +580,12 @@
     return !known;
   }
 
-  function collectTracks(node, depth) {
+  function collectTracks(node, depth, stamp) {
     if (!node || typeof node !== 'object' || depth > 30) return false;
     var changed = false;
     if (Array.isArray(node)) {
-      if (isTrackTuple(node)) return rememberTrack(node);
-      for (var i = 0; i < node.length; i++) changed = collectTracks(node[i], depth + 1) || changed;
+      if (isTrackTuple(node)) return rememberTrack(node, stamp);
+      for (var i = 0; i < node.length; i++) changed = collectTracks(node[i], depth + 1, stamp) || changed;
       return changed;
     }
     // Плейлист в ответе: добавлен ли он к себе (4.45).
@@ -603,7 +603,7 @@
       }
     }
     for (var key in node) {
-      if (Object.prototype.hasOwnProperty.call(node, key)) changed = collectTracks(node[key], depth + 1) || changed;
+      if (Object.prototype.hasOwnProperty.call(node, key)) changed = collectTracks(node[key], depth + 1, stamp) || changed;
     }
     return changed;
   }
@@ -614,22 +614,30 @@
       isTrackTuple(data.data[0][0]);
   }
 
-  function onMusicResponse(url, body, text) {
+  function onMusicResponse(url, body, text, stamp) {
+    if (stamp && stamp.route !== musicPageGeneration()) return;
     var first = text.charAt(0);
     if (first !== '{' && first !== '[') return;
-    if (isMyAudiosPage() && text.indexOf(MY_AUDIOS) === -1) return;
-    ensureListKey();
     var data;
     try { data = JSON.parse(text); } catch (e) { return; }
-    if (isReloadResponse(data)) {
+    var reload = isReloadResponse(data);
+    if (!reload && isMyAudiosPage() && text.indexOf(MY_AUDIOS) === -1) return;
+    ensureListKey();
+    if (reload) {
+      MusicDiagnostics.capture('reload-audio-tuple');
       // Только обновляем уже известные треки (например, обложку), не расширяя список.
-      data.data[0].forEach(function (t) { if (isTrackTuple(t) && musicTracks[t[1] + '_' + t[0]]) rememberTrack(t); });
+      data.data[0].forEach(function (t) {
+        if (!isTrackTuple(t)) return;
+        var id = t[1] + '_' + t[0];
+        if (musicTracks[id]) rememberTrack(t, stamp);
+        else rememberTupleStream(id, t, stamp);
+      });
     } else {
       collectingResponse = true;
       try {
-        collectTracks(data, 0);
+        collectTracks(data, 0, stamp);
         // Страница при переходе получает вёрстку нового списка строкой (поле html): треки в ней — точно нового списка.
-        collectHtmlTracks(data, 0);
+        collectHtmlTracks(data, 0, stamp);
       } finally { collectingResponse = false; }
     }
     scheduleMusicNotify();
@@ -637,7 +645,7 @@
   }
 
   /** Кортежи треков из вёрстки, пришедшей строкой в ответе (data-audio="[…]"). */
-  function collectHtmlTracks(node, depth) {
+  function collectHtmlTracks(node, depth, stamp) {
     if (!node || depth > 6) return;
     if (typeof node === 'string') {
       if (node.indexOf('data-audio') === -1) return;
@@ -646,12 +654,12 @@
       var box = document.createElement('textarea');
       while ((m = re.exec(node))) {
         box.innerHTML = m[2]; // HTML-коды (&quot;) → текст
-        try { var t = JSON.parse(box.value); if (isTrackTuple(t)) rememberTrack(t); } catch (e) { /* чужая разметка */ }
+        try { var t = JSON.parse(box.value); if (isTrackTuple(t)) rememberTrack(t, stamp); } catch (e) { /* чужая разметка */ }
       }
       return;
     }
     if (typeof node !== 'object') return;
-    for (var k in node) if (Object.prototype.hasOwnProperty.call(node, k)) collectHtmlTracks(node[k], depth + 1);
+    for (var k in node) if (Object.prototype.hasOwnProperty.call(node, k)) collectHtmlTracks(node[k], depth + 1, stamp);
   }
 
   // Вёрстка повторяет прежний список (те же треки в том же порядке с начала) — это его перерисовка, а не новый список.
@@ -880,8 +888,8 @@
   }
 
   /** Запомнить потоки из записи VK, содержащей ID и URL того же трека. */
-  function streamDeadline(url) {
-    var now = Date.now(), until = now + 300000;
+  function streamDeadline(url, at) {
+    var now = at, until = now + 300000;
     try {
       var u = new URL(url), expires = u.searchParams.get('expires') || u.searchParams.get('expires_at') || '';
       if (/^\d{10}$/.test(expires)) until = Math.min(until, Number(expires) * 1000);
@@ -890,31 +898,43 @@
     return until;
   }
 
-  function rememberStreams(id, streams, fresh) {
+  function rememberStreams(id, streams, stamp) {
     if (!id || !streams || !streams.mp3 && !streams.hls && !streams.dash) return;
     var known = streamById[id];
+    if (stamp && known && stamp.order < known.lastOrder) return;
     if (!known) {
       streamIds.push(id);
       if (streamIds.length > STREAM_MEMORY) delete streamById[streamIds.shift()];
     }
-    var next = { until: {} };
+    var next = { until: {}, order: {} };
     ['mp3', 'hls', 'dash'].forEach(function (kind) {
-      var url = streams[kind] || (known && known[kind]) || '';
-      if (!url || url.length > 4000 || !NetTap.onHost(url, 'audio')) return;
-      next[kind] = url;
-      next.until[kind] = known && known[kind] === url && !(fresh === true && streams[kind]) && known.until ? known.until[kind] : streamDeadline(url);
+      var order = stamp ? stamp.order : 0;
+      var oldOrder = known ? known.order[kind] || 0 : 0;
+      var url = streams[kind];
+      var replace = url && url.length <= 4000 && NetTap.onHost(url, 'audio') &&
+        (!known || !known[kind] || order > oldOrder || !order && !oldOrder && known[kind] !== url);
+      if (replace) {
+        next[kind] = url;
+        next.order[kind] = order;
+        next.until[kind] = streamDeadline(url, stamp ? stamp.at : Date.now());
+      } else if (known && known[kind]) {
+        next[kind] = known[kind];
+        next.order[kind] = oldOrder;
+        next.until[kind] = known.until[kind];
+      }
     });
+    next.lastOrder = Math.max(next.order.mp3 || 0, next.order.hls || 0, next.order.dash || 0);
     streamById[id] = next;
   }
 
   /** Signed URLs are transient; local MP3 files have an independent lifetime. */
-  function musicStreamFor(id) {
+  function musicStreamFor(id, after) {
     var known = streamById[id];
     if (!known || !known.until) return '';
     var kinds = ['mp3', 'hls', 'dash'];
     for (var i = 0; i < kinds.length; i++) {
       var kind = kinds[i];
-      if (known[kind] && known.until[kind] > Date.now()) return known[kind];
+      if (known[kind] && known.until[kind] > Date.now() && (!after || known.order[kind] > after)) return known[kind];
     }
     return '';
   }
@@ -948,7 +968,7 @@
       // 4.95: HLS-поток — для кэша и скачивания (приложение собирает mp3 само); играть его приложение не берётся.
       hls: streams.hls
     };
-    rememberStreams(id, streams, true);
+    rememberStreams(id, streams);
     if (!known) musicOrder.push(id);
     return !known;
   }
@@ -972,7 +992,8 @@
     return true;
   }
 
-  function onSearchApi(method, params, body) {
+  function onSearchApi(method, params, body, stamp) {
+    collectApiStreams(body, 0, stamp);
     var r = body && (body.response != null ? body.response : (body.data != null ? body.data : body));
     var found = apiAudioList(r, 0);
     if (found === null) return false;
@@ -1001,27 +1022,28 @@
   }
 
   /** Все треки в ответе API (на любой глубине): запомнить их потоки — для кэша и скачивания (4.95). */
-  function collectApiStreams(node, depth) {
+  function collectApiStreams(node, depth, stamp, wanted) {
     if (!node || typeof node !== 'object' || depth > 12) return;
     if (!Array.isArray(node) && isApiAudio(node)) {
       var id = String(apiNumber(node.owner_id != null ? node.owner_id : node.ownerId)) + '_' + String(apiNumber(node.id));
-      rememberStreams(id, apiStreams(node), true);
+      if (!wanted || wanted.indexOf(id) !== -1) rememberStreams(id, apiStreams(node), stamp);
       return;
     }
     if (Array.isArray(node)) {
-      for (var i = 0; i < node.length; i++) collectApiStreams(node[i], depth + 1);
+      for (var i = 0; i < node.length; i++) collectApiStreams(node[i], depth + 1, stamp, wanted);
     } else {
       var keys = Object.keys(node);
-      for (var k = 0; k < keys.length; k++) collectApiStreams(node[keys[k]], depth + 1);
+      for (var k = 0; k < keys.length; k++) collectApiStreams(node[keys[k]], depth + 1, stamp, wanted);
     }
   }
 
   /** Ответ API может принести связанный с ID поток уже после первого состояния плеера. */
-  function onAudioApi(method, params, body) {
+  function onAudioApi(method, params, body, stamp) {
+    if (stamp && stamp.route !== musicPageGeneration()) return false;
     MusicDiagnostics.network('audioApiResponses');
     var id = currentTrackId();
     var previous = musicStreamFor(id);
-    collectApiStreams(body, 0);
+    collectApiStreams(body, 0, stamp);
     if (musicStreamFor(id) !== previous) report();
     return false;
   }
@@ -1065,7 +1087,7 @@
 
   if (typeof MutationObserver === 'function') {
     new MutationObserver(function (mutations) {
-      if (!isMusicPage()) return;
+      if (!mutations.some(function (event) { return event.addedNodes.length; }) || !isMusicPage()) return;
       // Список, в который добавились треки, разбираем один раз на пачку, а не на каждый трек: при догрузке 50 строк в
       // список из 500 это были тысячи разборов (код ревью 3.59).
       var scannedParents = [];
@@ -1339,14 +1361,17 @@
     if (!job.restoreOnly) {
       if (pendingMusicDownload !== job) return;
       pendingMusicDownload = null;
+      cancelMusicLookup(job);
       postMusicDownload(job, url, url ? '' : 'timeout');
     }
     if (!job.switched) return;
     var media = currentMedia();
     if (job.previousId && job.previousId !== job.id) {
       music('play', job.previousId, job.previousFrom);
+      var generation = playbackGeneration;
       var tries = 0;
       var restore = function () {
+        if (!musicJobCurrent(job) || playbackGeneration !== generation) return;
         var restored = currentMedia();
         if (!restored || currentTrackId() !== job.previousId) {
           if (++tries < 30) { setTimeout(restore, 100); return; }
@@ -1356,7 +1381,9 @@
         restored.muted = true;
         try { if (job.previousTime > 0) restored.currentTime = job.previousTime; } catch (e) { /* поток ещё не готов */ }
         if (job.previousPaused) restored.pause();
-        setTimeout(function () { restored.muted = job.previousMuted; }, 250);
+        setTimeout(function () {
+          if (musicJobCurrent(job) && playbackGeneration === generation && currentMedia() === restored) restored.muted = job.previousMuted;
+        }, 250);
       };
       setTimeout(restore, 100);
     } else if (media) {
@@ -1405,6 +1432,22 @@
     postToApp({ type: 'musicStreams', byPlay: true, operation: job && job.operation || '', items: url ? [{ id: id, sourceId: id, url: url }] : [], missing: url ? [] : [id] });
   }
 
+  function musicPageGeneration() {
+    return window.__vkCompat ? window.__vkCompat.generation() : location.href;
+  }
+
+  function musicJobCurrent(job) {
+    return job.pageUrl === location.href && job.pageGeneration === musicPageGeneration();
+  }
+
+  function cancelMusicLookup(job) {
+    if (job.lookup) job.lookup.abort();
+  }
+
+  function resolveStream(job, id) {
+    return musicStreamFor(id, job.force.indexOf(id) === -1 ? 0 : job.refreshAfter);
+  }
+
   function resolveByPlaying(csv, extra) {
     var options = {};
     if (extra) {
@@ -1415,22 +1458,21 @@
     if (operation && !/^[A-Za-z0-9._-]{1,80}$/.test(operation)) return false;
     var ids = String(csv).split(',').filter(function (id) { return /^-?\d{1,12}_\d{1,12}$/.test(id); });
     if (!ids.length) return true;
-    if (playResolve && playResolve.operation !== operation) stopResolveByPlaying();
+    if (playResolve && resolvePageCurrent(playResolve) && playResolve.operation !== operation) stopResolveByPlaying();
     if (playResolve) {
       ids.forEach(function (id) { if (playResolve.ids.indexOf(id) === -1) playResolve.ids.push(id); });
       return true;
     }
     if (pendingMusicDownload) { ids.forEach(function (id) { postResolved(id, '', { operation: operation }); }); return true; }
     playbackGeneration++;
-    var force = Array.isArray(options.force) ? options.force.slice(0, 50) : [];
-    force.forEach(function (id) {
-      id = String(id);
-      if (ids.indexOf(id) !== -1) { delete streamById[id]; streamIds = streamIds.filter(function (old) { return old !== id; }); }
-    });
+    var force = Array.isArray(options.force) ? options.force.slice(0, STREAMS_BATCH).map(String) : [];
     var media = currentMedia();
     playResolve = {
       operation: operation,
       pageUrl: location.href,
+      pageGeneration: musicPageGeneration(),
+      force: force,
+      refreshAfter: force.length ? NetTap.requestStamp().order : 0,
       ids: ids,
       at: 0,
       current: '',
@@ -1441,7 +1483,7 @@
       previousMuted: media ? !!media.muted : false,
       previousFrom: isPlaylistPage() ? 'playlist' : isSearchPage() ? 'search' : 'my'
     };
-    requestMissingMusicStreams(ids);
+    startResolveLookup(playResolve);
     traceMusic('потоки через плеер: треков ' + ids.length);
     stepResolve(playResolve);
     return true;
@@ -1452,7 +1494,7 @@
     if (!job || expected && expected !== job || !resolvePageCurrent(job)) return;
     if (job.at >= job.ids.length) { finishResolve(job); return; }
     var id = job.ids[job.at];
-    var known = musicStreamFor(id);
+    var known = resolveStream(job, id);
     if (known) {
       postResolved(id, known, job);
       job.at++;
@@ -1468,6 +1510,7 @@
     if (media) media.muted = true;
     var row = trackElement(id);
     if (row) playElement(row, id); else music('play', id, job.previousFrom);
+    job.playGeneration = playbackGeneration;
     setTimeout(function () { pollResolve(job, id); }, RESOLVE_STEP_MS);
   }
 
@@ -1475,7 +1518,8 @@
     if (playResolve !== job || job.current !== id || !resolvePageCurrent(job)) return;
     var media = currentMedia();
     if (media) media.muted = true;
-    var url = musicStreamFor(id);
+    var url = resolveStream(job, id);
+    if (!url) startResolveLookup(job);
     if (!job.diagnosed && Date.now() - job.startedAt >= 5000) {
       job.diagnosed = true;
       MusicDiagnostics.capture('resolve-wait-5s');
@@ -1493,11 +1537,11 @@
   }
 
   function resolvePageCurrent(job) {
-    if (job.pageUrl === location.href) return true;
+    if (musicJobCurrent(job)) return true;
     playResolve = null;
+    cancelMusicLookup(job);
     var media = currentMedia();
     if (media && cacheWorker) { try { media.pause(); } catch (e) { /* уже остановлен */ } }
-    else if (media) media.muted = job.previousMuted;
     job.ids.slice(job.at).forEach(function (id) { postResolved(id, '', job); });
     return false;
   }
@@ -1506,6 +1550,7 @@
   function finishResolve(job) {
     if (playResolve !== job) return;
     playResolve = null;
+    cancelMusicLookup(job);
     traceMusic('потоки через плеер: готово');
     // Окну кэша возвращать нечего: оно только ищет потоки.
     if (cacheWorker) {
@@ -1513,16 +1558,18 @@
       if (media) { try { media.pause(); } catch (e) { /* уже остановлен */ } }
       return;
     }
+    if (job.playGeneration !== playbackGeneration || !musicJobCurrent(job)) return;
     musicDownloadResult({
+      pageUrl: job.pageUrl, pageGeneration: job.pageGeneration,
       id: job.ids[job.ids.length - 1] || '', switched: true, previousId: job.previousId, previousTime: job.previousTime,
       previousPaused: job.previousPaused, previousMuted: job.previousMuted, previousFrom: job.previousFrom, restoreOnly: true
     }, '');
   }
 
   function stopResolveByPlaying() {
-    playbackGeneration++;
     var job = playResolve;
-    if (!job) return;
+    if (!job || !resolvePageCurrent(job)) return;
+    if (job.playGeneration === playbackGeneration) job.playGeneration = ++playbackGeneration;
     job.ids = job.ids.slice(0, job.at);
     job.current = '';
     finishResolve(job);
@@ -1530,8 +1577,9 @@
 
   function pollMusicDownload(job) {
     if (pendingMusicDownload !== job) return;
-    if (job.pageUrl !== location.href) {
+    if (!musicJobCurrent(job)) {
       pendingMusicDownload = null;
+      cancelMusicLookup(job);
       postMusicDownload(job, '', 'cancelled');
       return;
     }
@@ -1540,6 +1588,7 @@
       musicDownloadResult(job, known);
       return;
     }
+    startDownloadLookup(job);
     setTimeout(function () { pollMusicDownload(job); }, 100);
   }
 
@@ -1554,14 +1603,15 @@
       cover: known.cover || '',
       coverLarge: known.coverLarge || '',
       switched: false,
-      pageUrl: location.href
+      pageUrl: location.href,
+      pageGeneration: musicPageGeneration()
     };
     var stream = musicStreamFor(id);
     if (stream) { postMusicDownload(job, stream); return true; }
-    if (pendingMusicDownload || playResolve) { postMusicDownload(job, '', 'busy'); return true; }
+    if (pendingMusicDownload && !musicJobCurrent(pendingMusicDownload)) pollMusicDownload(pendingMusicDownload);
+    if (pendingMusicDownload || playResolve && resolvePageCurrent(playResolve)) { postMusicDownload(job, '', 'busy'); return true; }
     job.startedAt = Date.now();
     pendingMusicDownload = job;
-    requestMissingMusicStreams([id]);
     pollMusicDownload(job);
     return true;
   }
@@ -1573,9 +1623,18 @@
    */
   var STREAMS_BATCH = 50;
 
+  var listLookup = null;
+
   function resolveStreams(csv) {
     var ids = String(csv).split(',').filter(function (id) { return /^-?\d{1,12}_\d{1,12}$/.test(id); }).slice(0, STREAMS_BATCH);
+    if (listLookup) cancelMusicLookup(listLookup);
+    var job = { pageUrl: location.href, pageGeneration: musicPageGeneration(), startedAt: Date.now() };
+    listLookup = job;
     var reply = function () {
+      if (listLookup !== job) return;
+      listLookup = null;
+      cancelMusicLookup(job);
+      if (!musicJobCurrent(job)) return;
       var items = [];
       var missing = [];
       ids.forEach(function (id) {
@@ -1584,26 +1643,51 @@
       });
       postToApp({ type: 'musicStreams', items: items, missing: missing });
     };
-    requestMissingMusicStreams(ids, reply);
+    var unknown = ids.filter(function (id) { return !musicStreamFor(id); });
+    var wait = function () {
+      if (listLookup !== job) return;
+      if (!musicJobCurrent(job) || !unknown.length || Date.now() - job.startedAt >= DOWNLOAD_WAIT_MS) { reply(); return; }
+      if (!job.lookup && VkApi.ready()) requestMusicStreams(job, unknown, function () { return listLookup === job; }, reply);
+      if (listLookup === job) setTimeout(wait, 500);
+    };
+    wait();
     return true;
   }
 
-  function requestMissingMusicStreams(ids, done) {
-    var unknown = ids.filter(function (id) { return !musicStreamFor(id); }).slice(0, STREAMS_BATCH);
-    if (!unknown.length || !VkApi.ready()) {
-      if (unknown.length) Diag.warn('музыка: потоки для кэша — нет данных входа');
-      if (done) done();
-      return;
-    }
-    var audios = unknown.map(function (id) {
+  function startResolveLookup(job) {
+    if (job.lookup || !VkApi.ready()) return;
+    var unknown = job.ids.slice(job.at).filter(function (id) { return !resolveStream(job, id); });
+    requestMusicStreams(job, unknown, function () { return playResolve === job; });
+  }
+
+  function startDownloadLookup(job) {
+    if (!job.lookup) requestMusicStreams(job, [job.id], function () { return pendingMusicDownload === job; });
+  }
+
+  function requestMusicStreams(job, ids, isActive, done) {
+    if (!ids.length || !VkApi.ready()) return;
+    var wanted = ids.slice(0, STREAMS_BATCH);
+    var controller = new AbortController();
+    job.lookup = controller;
+    var stamp = NetTap.requestStamp();
+    var hasKey = wanted.some(function (id) { return !!(musicTracks[id] && musicTracks[id].key); });
+    MusicDiagnostics.capture(hasKey ? 'lookup-start-with-key' : 'lookup-start-no-key');
+    var audios = wanted.map(function (id) {
       var key = musicTracks[id] && musicTracks[id].key;
       return key ? id + '_' + key : id;
     }).join(',');
     VkApi.call('audio.getById', { audios: audios }, function (error, r) {
-      if (error) Diag.warn('музыка: потоки для кэша не получены: ' + String(error).slice(0, 100));
-      else collectApiStreams(r, 0);
+      if (controller.signal.aborted || !isActive() || !musicJobCurrent(job)) return;
+      if (error) {
+        Diag.warn('музыка: потоки для кэша не получены');
+        MusicDiagnostics.capture('lookup-error');
+      } else {
+        collectApiStreams(r, 0, stamp, wanted);
+        var found = wanted.some(function (id) { return !!musicStreamFor(id, stamp.order - 1); });
+        MusicDiagnostics.capture(found ? 'lookup-bound' : 'lookup-no-bound-stream');
+      }
       if (done) done();
-    });
+    }, false, { signal: controller.signal, skipPageApi: true });
   }
 
   // Поиск мог полностью загрузить новую страницу: ожидание продолжается на ней.

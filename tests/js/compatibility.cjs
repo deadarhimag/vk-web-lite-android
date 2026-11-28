@@ -137,10 +137,10 @@ test('signed stream URLs expire independently of the track list', () => {
 test('rereading stale DOM does not renew a URL while a fresh network observation can', () => {
   const p = streams(), url = 'https://cs1.vkuseraudio.ru/a'; p.c.rememberStreams('1_2', { dash: url }); p.advance(300001);
   p.c.rememberStreams('1_2', { dash: url }); assert.equal(p.c.musicStreamFor('1_2'), '');
-  p.c.rememberStreams('1_2', { dash: url }, true); assert.equal(p.c.musicStreamFor('1_2'), url);
+  p.c.rememberStreams('1_2', { dash: url }, { order: 1, at: p.c.Date.now() }); assert.equal(p.c.musicStreamFor('1_2'), url);
 });
 test('explicit server expiry is respected and an expired format can fall back to a fresh one', () => {
-  const p = streams(); p.c.rememberStreams('1_2', { mp3: 'https://cs1.vkuseraudio.ru/a?expires=1600000000', hls: 'https://cs1.vkuseraudio.ru/list' }, true);
+  const p = streams(); p.c.rememberStreams('1_2', { mp3: 'https://cs1.vkuseraudio.ru/a?expires=1600000000', hls: 'https://cs1.vkuseraudio.ru/list' }, { order: 1, at: p.c.Date.now() });
   assert.equal(p.c.musicStreamFor('1_2'), 'https://cs1.vkuseraudio.ru/list');
 });
 test('stream memory stays bounded and untrusted URLs are never selected', () => {
@@ -149,7 +149,7 @@ test('stream memory stays bounded and untrusted URLs are never selected', () => 
 });
 test('a fresh MP3 observation cannot extend the lifetime of an old DASH URL', () => {
   const p = streams(); p.c.rememberStreams('1_2', { dash: 'https://cs1.vkuseraudio.ru/old' }); p.advance(300001);
-  p.c.rememberStreams('1_2', { mp3: 'https://cs1.vkuseraudio.ru/new' }, true);
+  p.c.rememberStreams('1_2', { mp3: 'https://cs1.vkuseraudio.ru/new' }, { order: 1, at: p.c.Date.now() });
   assert(p.c.streamById['1_2'].until.dash < p.c.streamById['1_2'].until.mp3);
 });
 test('declared DASH API variants stay distinct from direct MP3 URLs', () => {

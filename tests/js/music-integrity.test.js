@@ -19,9 +19,9 @@ function between(source, start, end) {
 
 function page() {
   const out = [], timers = [], requests = [], media = { currentSrc: sourceA, tagName: 'AUDIO', pause() {}, muted: false };
-  let at = 100000, selected = '', onRequest, listener;
+  let at = 100000, order = 0, selected = '', onRequest, listener;
   const c = {
-    Date: { now: () => at }, URL, streamById: {}, streamIds: [], STREAM_MEMORY: 20, playbackGeneration: 0,
+    Date: { now: () => at }, URL, AbortController, streamById: {}, streamIds: [], STREAM_MEMORY: 20, playbackGeneration: 0,
     musicTracks: {}, pendingMusicDownload: null, DOWNLOAD_WAIT_MS: 18000, RESOLVE_WAIT_MS: 15000,
     cacheWorker: true, CONFIG: { bridge: 'Bridge' }, location: { href: 'https://m.vk.ru/audio' },
     window: { Bridge: { postMessage: value => out.push(JSON.parse(value)) } },
@@ -33,9 +33,9 @@ function page() {
     music: () => true, playElement: () => { c.playbackGeneration++; }, report() {},
     postToApp: msg => out.push(msg), traceMusic() {}, Diag: { warn() {}, debug() {} },
     MusicDiagnostics: { begin() {}, capture() {}, network() {}, response() {} },
-    NetTap: { onHost: u => typeof u === 'string' && u.startsWith('https://cs1.vkuseraudio.ru/'),
+    NetTap: { requestStamp: () => ({ order: ++order, at, route: c.musicPageGeneration() }), onHost: u => typeof u === 'string' && u.startsWith('https://cs1.vkuseraudio.ru/'),
       onRequest: fn => { onRequest = fn; }, listen: spec => { listener = spec; }, onResponse() {} },
-    VkApi: { ready: () => true, call: (method, params, callback) => requests.push({ method, params, callback }) },
+    VkApi: { ready: () => true, call: (method, params, callback, retry, options) => requests.push({ method, params, callback, options }) },
     setTimeout: (fn, ms) => { const timer = { fn, at: at + ms }; timers.push(timer); return timer; },
     clearTimeout: timer => { if (timer) timer.cancelled = true; },
   };
@@ -204,4 +204,93 @@ test('a navigation invalidates an operation before it can forward a late result'
   assert.equal(bulk.out[0].operation, 'op');
   assert.equal(bulk.out[0].missing[0], B);
   assert.equal(bulk.out[0].items.length, 0);
+});
+
+const staleB = 'https://cs1.vkuseraudio.ru/stale.mp3';
+test('forced refresh ignores the old callback and accepts a source from its own request', () => {
+  const p = page();
+  p.resolve(B, 'old');
+  p.resolve(B, 'new');
+  p.c.stopResolveByPlaying();
+  p.c.resolveByPlaying(B, JSON.stringify({ operation: 'refresh', force: [B] }));
+  assert.equal(p.requests.length, 3);
+  p.requests[0].callback(null, [p.audio(B, staleB)]);
+  p.advance(180);
+  assert.equal(p.out.filter(x => x.operation === 'refresh').length, 0);
+  p.requests[2].callback(null, [p.audio(B, sourceB)]);
+  p.advance(180);
+  assert.equal(p.out.find(x => x.operation === 'refresh').items[0].url, sourceB);
+});
+
+test('a late older request cannot replace the source of a newer request', () => {
+  const p = page();
+  p.resolve(B, 'old');
+  p.resolve(B, 'new');
+  p.requests[1].callback(null, [p.audio(B, sourceB)]);
+  p.requests[0].callback(null, [p.audio(B, staleB)]);
+  assert.equal(p.c.musicStreamFor(B), sourceB);
+});
+
+test('going away and returning to the same URL cancels the old manual download', () => {
+  const p = page();
+  let gen = 1;
+  p.c.window.__vkCompat = { generation: () => gen };
+  p.c.requestMusicDownload(B);
+  const old = p.c.location.href;
+  p.c.location.href = 'https://m.vk.ru/feed';
+  gen++;
+  p.c.location.href = old;
+  gen++;
+  p.requests[0].callback(null, [p.audio(B, sourceB)]);
+  p.advance(110);
+  assert.equal(p.out[0].ok, false);
+});
+
+
+test('an older page response cannot displace a newer format or revive an expired URL', () => {
+  const p = page();
+  const old = p.c.NetTap.requestStamp();
+  const recent = p.c.NetTap.requestStamp();
+  p.c.onAudioApi('', {}, [p.audio(B, 'https://cs1.vkuseraudio.ru/b.mpd', 'dash')], recent);
+  p.c.onAudioApi('', {}, [p.audio(B, sourceB)], old);
+  assert.equal(p.c.musicStreamFor(B), 'https://cs1.vkuseraudio.ru/b.mpd');
+  p.advance(300001);
+  p.c.onAudioApi('', {}, [p.audio(B, 'https://cs1.vkuseraudio.ru/b.mpd', 'dash')], recent);
+  assert.equal(p.c.musicStreamFor(B), '');
+});
+
+test('when page authorization appears late, the active operation starts one lookup', () => {
+  const p = page();
+  let ready = false;
+  p.c.VkApi.ready = () => ready;
+  p.resolve(B);
+  p.advance(500);
+  assert.equal(p.requests.length, 0);
+  ready = true;
+  p.advance(500);
+  assert.equal(p.requests.length, 1);
+  assert.equal(p.requests[0].options.skipPageApi, true);
+  p.c.stopResolveByPlaying();
+  assert.equal(p.requests[0].options.signal.aborted, true);
+  p.requests[0].callback(null, [p.audio(B, staleB)]);
+  assert.equal(p.c.musicStreamFor(B), '');
+});
+
+test('return to the same URL invalidates standalone and hidden batches before a retry', () => {
+  for (const start of [(p, id) => p.c.resolveStreams(id), (p, id) => p.resolve(id)]) {
+    const p = page();
+    let gen = 1;
+    p.c.window.__vkCompat = { generation: () => gen };
+    start(p, B);
+    gen += 2;
+    p.requests[0].callback(null, [p.audio(B, staleB)]);
+    p.advance(600);
+    assert.equal(p.c.musicStreamFor(B), '');
+    assert.equal(p.requests[0].options.signal.aborted, true);
+    assert(!p.out.some(x => (x.items || []).length));
+    start(p, B);
+    p.requests[1].callback(null, [p.audio(B, sourceB)]);
+    p.advance(600);
+    assert(p.out.some(x => (x.items || []).some(item => item.url === sourceB)));
+  }
 });
