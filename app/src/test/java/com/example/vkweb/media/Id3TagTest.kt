@@ -95,4 +95,24 @@ class Id3TagTest {
         file.writeBytes(mp3Frame)
         assertNull(Id3Tag.readPicture(file))
     }
+
+    @Test(expected = IllegalStateException::class)
+    fun oneForeignByteAfterId3CannotBecomeMp3() {
+        Id3Tag.writeTagged(ByteArrayInputStream(tagged("Old", null, byteArrayOf(1))),
+            ByteArrayOutputStream(), "New", "", "", null)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun truncatedFirstMpegFrameCannotBecomeMp3() {
+        Id3Tag.writeTagged(ByteArrayInputStream(mp3Frame), ByteArrayOutputStream(), "New", "", "", null)
+    }
+
+    @Test
+    fun completeFirstFrameIsWrittenWithoutChangingAudioBytes() {
+        val audio = mp3Frame + ByteArray(417 - mp3Frame.size)
+        val out = ByteArrayOutputStream()
+        Id3Tag.writeTagged(ByteArrayInputStream(tagged("Old", null, audio)), out, "New", "Artist", "", null)
+        val bytes = out.toByteArray()
+        assertArrayEquals(audio, bytes.copyOfRange(Id3Tag.tagSize(bytes), bytes.size))
+    }
 }

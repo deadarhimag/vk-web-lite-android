@@ -41,19 +41,30 @@ object Id3Tag {
 
     /** Подготовить MP3 с тегами для публикации. Поток без аудио сохранять нельзя. */
     fun writeTagged(input: InputStream, output: OutputStream, title: String, artist: String, album: String, artwork: ByteArray?) {
+        val audio = withoutTag(input)
+        val header = ByteArray(4)
+        check(readUpTo(audio, header) == header.size) { "MP3 frame header is missing" }
+        val size = frameSize(header)
+        check(size >= header.size) { "Invalid MPEG Layer III frame header" }
+        val rest = ByteArray(size - header.size)
+        check(readUpTo(audio, rest) == rest.size) { "Truncated first MP3 frame" }
         write(output, title, artist, album, artwork)
-        check(copyWithoutTag(input, output) > 0) { "MP3 contains no audio" }
+        output.write(header)
+        output.write(rest)
+        audio.copyTo(output)
     }
 
     /** Аудио из [input] без ID3v2 в начале (если он есть): новые теги остаются единственными. */
-    fun copyWithoutTag(input: InputStream, output: OutputStream): Long {
+    fun copyWithoutTag(input: InputStream, output: OutputStream): Long = withoutTag(input).copyTo(output)
+
+    private fun withoutTag(input: InputStream): InputStream {
         val source = PushbackInputStream(input, HEADER)
         val header = ByteArray(HEADER)
         val count = readUpTo(source, header)
         val size = tagSize(header, count)
         if (size < 0) {
             if (count > 0) source.unread(header, 0, count)
-            return source.copyTo(output)
+            return source
         }
         // Заголовок (10 байт) уже прочитан: пропускается остальное.
         var remaining = size.toLong() - count
@@ -64,7 +75,7 @@ object Id3Tag {
                 remaining--
             }
         }
-        return source.copyTo(output)
+        return source
     }
 
     /**
@@ -86,16 +97,30 @@ object Id3Tag {
      */
     fun looksLikeMp3(prefix: ByteArray, count: Int = prefix.size): Boolean {
         if (count >= 3 && prefix[0] == 'I'.code.toByte() && prefix[1] == 'D'.code.toByte() && prefix[2] == '3'.code.toByte()) return true
-        if (count < 3) return false
+        return count >= 3 && frameSize(prefix) > 0
+    }
+
+    private val mpeg1Bitrates = intArrayOf(0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
+    private val mpeg2Bitrates = intArrayOf(0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)
+    private val mpeg1SampleRates = intArrayOf(44100, 48000, 32000)
+
+    private fun frameSize(prefix: ByteArray): Int {
         val b0 = prefix[0].toInt() and 0xff
         val b1 = prefix[1].toInt() and 0xff
         val b2 = prefix[2].toInt() and 0xff
-        if (b0 != 0xff || b1 and 0xe0 != 0xe0) return false
+        if (b0 != 0xff || b1 and 0xe0 != 0xe0) return 0
         val version = (b1 shr 3) and 0x3
         val layer = (b1 shr 1) and 0x3
         val bitrate = (b2 shr 4) and 0xf
         val sampleRate = (b2 shr 2) and 0x3
-        return version != 0x1 && layer == 0x1 && bitrate != 0x0 && bitrate != 0xf && sampleRate != 0x3
+        if (version == 1 || layer != 1 || bitrate == 0 || bitrate == 15 || sampleRate == 3) return 0
+        val padding = (b2 shr 1) and 1
+        val rate = mpeg1SampleRates[sampleRate]
+        return when (version) {
+            3 -> 144_000 * mpeg1Bitrates[bitrate] / rate + padding
+            2 -> 72_000 * mpeg2Bitrates[bitrate] / (rate / 2) + padding
+            else -> 72_000 * mpeg2Bitrates[bitrate] / (rate / 4) + padding
+        }
     }
 
     /** Первые байты файла — для [looksLikeMp3]. */

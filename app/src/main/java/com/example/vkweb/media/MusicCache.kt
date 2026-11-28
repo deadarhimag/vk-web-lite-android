@@ -177,7 +177,9 @@ object MusicCache {
 
     /** Создать собственный файл в Download/VkWebLite/Music атомарно для других приложений. */
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun writeDownload(app: Context, name: String, source: () -> java.io.InputStream?): Uri? {
+    private fun writeDownload(
+        app: Context, name: String, canPublish: () -> Boolean = { true }, source: () -> java.io.InputStream?,
+    ): Uri? {
         val resolver = app.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
@@ -193,6 +195,7 @@ object MusicCache {
                 output.use { src.copyTo(it) }
             }
             if (copied < MIN_BYTES) error("Incomplete cache file")
+            if (!canPublish()) error("Cache publication cancelled")
             if (resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) <= 0) {
                 error("Could not publish cache file")
             }
@@ -366,14 +369,17 @@ object MusicCache {
      * Готовый mp3 с тегами ([temporary], `.part`) — под имя трека, если кэш не очищали с начала загрузки.
      * [names] — (исполнитель, название). Не из главного потока.
      */
-    fun publish(context: Context, trackId: String, names: Pair<String, String>, temporary: File, expectedGeneration: Long): Boolean {
+    fun publish(
+        context: Context, trackId: String, names: Pair<String, String>, temporary: File,
+        expectedGeneration: Long, canPublish: () -> Boolean,
+    ): Boolean {
         appContext = context.applicationContext
         synchronized(lock) {
-            if (generation != expectedGeneration) return false
+            if (generation != expectedGeneration || !canPublish()) return false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val name = displayName(trackId, names.first, names.second)
                 // Сначала полностью записать новое MediaStore-значение; только после успеха убрать прежний кэш.
-                val uri = writeDownload(context.applicationContext, name) { temporary.inputStream() } ?: return false
+                val uri = writeDownload(context.applicationContext, name, canPublish) { temporary.inputStream() } ?: return false
                 val file = mediaFile(context, uri)
                 index.put(trackId, CachedTrack(uri, file, temporary.length()))?.let { old ->
                     if (old.uri != uri && old.uri.scheme == "content") runCatching { context.contentResolver.delete(old.uri, null, null) }
@@ -383,7 +389,7 @@ object MusicCache {
             } else {
                 val target = File(directory(context), displayName(trackId, names.first, names.second))
                 // .part и итоговый файл лежат в одной папке. При сбое не открываем частично записанный MP3.
-                if (!temporary.renameTo(target)) return false
+                if (!MusicCachePublication.rename(temporary, target)) return false
                 index.put(trackId, CachedTrack(Uri.fromFile(target), target, target.length()))
                     ?.file?.takeIf { it != target }?.delete()
             }

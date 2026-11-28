@@ -14,8 +14,6 @@ import com.example.vkweb.diag.AppLog
 import com.example.vkweb.diag.LogTag
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
-import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -78,7 +76,7 @@ class MusicDownloadStarter(context: Context) {
                 val fetched = ReadRetry.run({ recoveryIsCurrent(generation, cancelGeneration) }, { temp.deleteAll() }) {
                     fetchMp3(download, temp)
                 }
-                if (!publishToCache(download, fetched, generation, temp)) throw IllegalStateException("Could not publish MP3 to music cache")
+                if (!publishToCache(download, fetched, generation, cancelGeneration)) throw IllegalStateException("Could not publish MP3 to music cache")
                 FAILED.remove(id)
                 SAVED.incrementAndGet()
                 batch?.onSaved()
@@ -174,15 +172,16 @@ class MusicDownloadStarter(context: Context) {
     }
 
     /** mp3 с тегами — в хранилище (через `.part`); false — кэш очистили во время загрузки. */
-    private fun publishToCache(download: MusicDownload, fetched: Fetched, generation: Long, temp: TempFiles): Boolean {
-        val part = temp.add(MusicCache.temporaryFileFor(app, download.id))
-        part.delete()
-        FileOutputStream(part).use { out -> writeTagged(out, download, fetched.audio, fetched.artwork) }
-        return MusicCache.publish(app, download.id, download.artist to download.title, part, generation)
-    }
-
-    private fun writeTagged(output: OutputStream, download: MusicDownload, audio: File, artwork: ByteArray?) {
-        audio.inputStream().buffered().use { Id3Tag.writeTagged(it, output, download.title, download.artist, download.album, artwork) }
+    private fun publishToCache(download: MusicDownload, fetched: Fetched, generation: Long, cancellation: Long): Boolean {
+        val part = MusicCache.temporaryFileFor(app, download.id)
+        val current = { recoveryIsCurrent(generation, cancellation) }
+        return MusicCachePublication.stage(part, current, { out ->
+            fetched.audio.inputStream().buffered().use {
+                Id3Tag.writeTagged(it, out, download.title, download.artist, download.album, fetched.artwork)
+            }
+        }) {
+            MusicCache.publish(app, download.id, download.artist to download.title, part, generation, current)
+        }
     }
 
     /** Код FFmpeg — только в 64-битном процессе (ABI процесса, а не устройства: 32-битный процесс на 64-битном телефоне). */
