@@ -32,8 +32,8 @@ android {
         applicationId = "io.github.deadarhimag.vkweblite"
         minSdk = 26
         targetSdk = 35
-        versionCode = 230
-        versionName = "5.00.22"
+        versionCode = 231
+        versionName = "5.00.23"
     }
 
     signingConfigs {
