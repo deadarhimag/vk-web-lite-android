@@ -2,25 +2,68 @@ package com.example.vkweb.media
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MusicPageSelectionTest {
+    private class Fixture {
+        val timers = LinkedHashMap<Runnable, Long>()
+        val expired = mutableListOf<String>()
+        val selection = MusicPageSelection(
+            schedule = { runnable, delay -> timers[runnable] = delay },
+            unschedule = { timers.remove(it) },
+            onTimeout = { expired += it },
+        )
+    }
+
     @Test
     fun onlyLatestConfirmedChoiceCanTakeOwnership() {
-        val selection = MusicPageSelection()
-        assertTrue(selection.select("1_2", 1000))
-        assertFalse(selection.select("1_2", 1100))
-        assertFalse(selection.accept("", 1200))
-        assertTrue(selection.select("1_3", 1300))
-        assertFalse(selection.accept("1_2", 1500))
-        assertTrue(selection.accept("1_3", 1600))
-        assertTrue(selection.accept("", 1800))
+        val fixture = Fixture()
+        val selection = fixture.selection
+        val first = selection.select("1_2")!!
+        assertNull(selection.select("1_2"))
+        val oldTimer = fixture.timers.keys.single()
+        val other = selection.select("1_3")!!
+        val latest = selection.select("1_2")!!
+        assertNotEquals(first, latest)
+        oldTimer.run()
+        for (token in listOf("", first, other)) {
+            selection.confirm(token, "1_2")
+            assertTrue(selection.waiting)
+        }
+        assertFalse(selection.acceptsToken(first))
+        selection.confirm(latest, "1_3")
+        assertTrue(selection.waiting)
+        selection.confirm(latest, "1_2")
+        assertFalse(selection.waiting)
+        assertTrue(selection.acceptsToken(latest))
+        assertTrue(fixture.timers.isEmpty())
+        assertTrue(fixture.expired.isEmpty())
+    }
+
+    @Test
+    fun timeExpiresWithoutAnyStateAndOldReceiptIsIgnored() {
+        val fixture = Fixture()
+        val selection = fixture.selection
+        val token = selection.select("1_2")!!
+        val timer = fixture.timers.entries.single()
+        assertEquals(8_000L, timer.value)
+        timer.key.run()
+        timer.key.run()
+        assertEquals(listOf(token), fixture.expired)
+        assertFalse(selection.waiting)
+        assertFalse(selection.acceptsToken(token))
+        assertTrue(selection.acceptsToken(""))
+        assertNotNull(selection.select("1_2"))
     }
 
     @Test
     fun ownershipRoutesCommandsAndNativeTakeoverCancelsPendingPageChoice() {
-        val selection = MusicPageSelection()
+        val fixture = Fixture()
+        val selection = fixture.selection
         val events = mutableListOf<String>()
         val page = object : PlaybackHub.Target {
             override fun onPlayerCommand(command: PlayerCommand) { events += "page_$command" }
@@ -31,9 +74,13 @@ class MusicPageSelectionTest {
         }
         PlaybackHub.attach(page)
         try {
-            assertTrue(selection.select("1_2", 1000))
+            val abandoned = selection.select("1_2")!!
+            val abandonedTimer = fixture.timers.keys.single()
             PlaybackHub.takeOver(native)
-            assertTrue(selection.select("1_2", 1200))
+            assertFalse(selection.acceptsToken(abandoned))
+            abandonedTimer.run()
+            assertTrue(fixture.expired.isEmpty())
+            assertNotNull(selection.select("1_2"))
             PlaybackHub.send(PlayerCommand.NEXT)
             PlaybackHub.release(native)
             PlaybackHub.send(PlayerCommand.PAUSE)

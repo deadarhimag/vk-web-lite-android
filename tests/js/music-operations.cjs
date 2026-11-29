@@ -44,7 +44,8 @@ function page(navigate = false) {
     MusicDiagnostics: { begin() {}, capture() {} }, traceMusic() {}, postToApp: value => posted.push(value),
     NetTap: { onHost: () => true, requestStamp: () => ({ order: 1 }) }, document: { addEventListener: (name, fn) => events.add(name), removeEventListener: name => events.delete(name) },
     mediaBrief: () => '', retryClickIfSilent: () => { c.retries++; }, retries: 0 };
-  Object.assign(c, { PENDING_PLAY_KEY: 'fixture', pendingTimer: 0, continueTimer: 0, pending: '',
+  Object.assign(c, { PENDING_PLAY_KEY: 'fixture', pendingTimer: 0, continueTimer: 0, pending: '', pagePlaySelection: null,
+    onRouteChange: fn => { c.routeChanged = fn; }, scheduleReport() {},
     store: (_, value) => { c.pending = value; }, clearTimeout: id => timers.delete(id) });
   vm.createContext(c); vm.runInContext(resolver + '\n' + verify + '\n' + cancelPlayback, c);
   function advance(ms) {
@@ -153,5 +154,20 @@ test('unrelated navigation cancels the old generation', () => {
   p.c.streamById['1_2'] = 'late-old';
   p.advance(500);
   assert.deepEqual(Array.from(p.posted[0].missing), ['1_2']);
+});
+test('explicit selection keeps its intended route and loses deferred work on other routes', () => {
+  const p = page();
+  const destination = 'https://m.vk.ru/audio?act=block&block=expected';
+  p.c.pagePlaySelection = { route: destination };
+  p.c.pendingTimer = p.c.setTimeout(() => p.clicks.push('late'), 300);
+  p.c.location.href = destination;
+  p.c.routeChanged();
+  assert(p.c.pagePlaySelection);
+  p.c.location.href = 'https://m.vk.ru/audio?act=search';
+  p.c.routeChanged();
+  p.c.location.href = destination;
+  p.advance(1000);
+  assert.equal(p.c.pagePlaySelection, null);
+  assert.equal(p.clicks.length, 0);
 });
 console.log(`PASS ${passed} music operation checks`);

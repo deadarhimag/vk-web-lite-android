@@ -153,9 +153,9 @@ class PageBridge(
     fun musicStreams(ids: List<String>) = call("music", "streams", ids.joinToString(","))
 
     /** Включить трек из списка [from]: «my» («Мои треки») или «playlist» — страница при необходимости перейдёт сама. */
-    fun playTrack(trackId: String, from: String) {
+    fun playTrack(trackId: String, from: String, selection: String) {
         PageMedia.noteAudioCommand()
-        call("music", ACTION_PLAY, trackId, from)
+        call("music", ACTION_PLAY, trackId, from, selection)
     }
 
     /** Музыка из переписки: включить трек [trackId] (пусто — нет номера), не найден на странице — поиск по [title]. */

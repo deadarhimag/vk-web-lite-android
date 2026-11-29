@@ -28,6 +28,7 @@ function page() {
     navigator: { mediaSession: { metadata: { title: 'A', artist: 'Artist A' } } },
     prune() {}, tracked: new Set([media]), isActive: () => true, onPlaybackTick() {}, musicNowPlaying: () => null,
     playingTrackFacts: () => ({ id: selected, added: true }), artworkOf: () => '', endedSeen: false, lastSent: '', audioStart: null,
+    confirmedPagePlaybackChoice: () => '',
     currentMedia: () => media, currentTrackId: () => selected, observedTrackId: () => selected,
     isPlaylistPage: () => false, isSearchPage: () => false, trackElement: id => ({ id }),
     music: () => true, playElement: () => { c.playbackGeneration++; }, report() {}, cancelPagePlayback() {},

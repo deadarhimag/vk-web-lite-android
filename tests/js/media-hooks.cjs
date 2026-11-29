@@ -36,9 +36,13 @@ for (const hidden of [false, true]) for (const mode of ['absent', 'off', 'on']) 
   passed++; console.log(`PASS combined media hooks worker=${hidden} diagnostics=${mode}`);
 }
 {
-  let observed = '', reports = 0;
+  let observed = '', reports = 0, bound = '', expired = 0, serial = 0;
+  const timers = new Map();
   const src = read('00_core.js');
-  const c = { observedTrackId: () => observed, scheduleReport: () => reports++, musicTrackEnded() {} };
+  const c = { observedTrackId: () => observed, scheduleReport: () => reports++, musicTrackEnded() {},
+    audioUrlOf: () => bound, CONFIG: {}, Diag: { debug() { expired++; } },
+    setTimeout(fn) { const id = ++serial; timers.set(id, fn); return id; },
+    clearTimeout(id) { timers.delete(id); }, currentMedia: () => c.current };
   vm.createContext(c);
   vm.runInContext(section(src, '  var MEDIA_EVENTS', '  function track(') + '\n' +
     section(src, '  function confirmedPlayingTrack(', '  function report('), c);
@@ -52,6 +56,8 @@ for (const hidden of [false, true]) for (const mode of ['absent', 'off', 'on']) 
   event('playing');
   assert.equal(c.confirmedPlayingTrack(media), '', 'playing without observed progress does not qualify');
   media.currentTime = 0.5;
+  event('timeupdate');
+  media.currentTime = 0.625;
   event('timeupdate');
   assert.equal(c.confirmedPlayingTrack(media), '1_2');
   const afterConfirmation = reports;
@@ -77,8 +83,90 @@ for (const hidden of [false, true]) for (const mode of ['absent', 'off', 'on']) 
   media.currentTime = 1.5;
   event('timeupdate');
   assert.equal(c.confirmedPlayingTrack(media), '1_3');
+  const a = { id: '1_2', token: 'A1' };
+  c.pagePlaySelection = a;
+  c.armPagePlaybackChoice(a.id);
+  media.currentSrc = 'https://cs1.vkuseraudio.ru/a.mp3';
+  bound = media.currentSrc;
+  observed = a.id;
+  event('loadstart');
+  event('playing');
+  media.currentTime = 2;
+  event('timeupdate');
+  assert.equal(c.confirmedPlayingTrack(media), a.id, 'bound audio confirms a changed resource even with the same ID');
+  assert.equal(c.confirmedPagePlaybackChoice(a.id, c.audioStart), a.token);
+  event('loadstart');
+  media.currentSrc += '?refresh=1';
+  bound = media.currentSrc;
+  event('playing');
+  media.currentTime = 2.25;
+  event('timeupdate');
+  assert.equal(c.confirmedPlayingTrack(media), a.id, 'a bound reload confirms the same track again');
+  c.pagePlaySelection = { id: '1_4', token: 'B2' };
+  c.armPagePlaybackChoice('1_4');
+  c.pagePlaySelection = { id: a.id, token: 'A3' };
+  c.armPagePlaybackChoice(a.id);
+  const stale = { ...media };
+  c.onMediaEvent({ type: 'playing', target: stale });
+  event('playing');
+  media.currentTime = 2.5;
+  event('timeupdate');
+  assert.equal(c.confirmedPagePlaybackChoice(a.id, c.audioStart), '', 'an older element or ongoing play cannot confirm A3');
+
+  // A same-element MSE transition can be checked if a media lifecycle boundary is present.
+  bound = '';
+  media.currentSrc = 'blob:shared';
+  event('loadstart');
+  observed = '1_2';
+  event('playing');
+  media.currentTime = 3;
+  event('timeupdate');
+  assert.equal(c.confirmedPlayingTrack(media), '', 'new resource with stale same metadata is ambiguous');
+  observed = '1_5';
+  media.currentTime = 3.25;
+  event('timeupdate');
+  media.currentTime = 3.5;
+  event('timeupdate');
+  assert.equal(c.confirmedPlayingTrack(media), '1_5');
+  event('loadstart');
+  observed = '';
+  event('playing');
+  observed = '1_6';
+  media.currentTime = 4;
+  event('timeupdate');
+  event('seeking');
+  media.currentTime = 50;
+  event('timeupdate');
+  assert.equal(c.confirmedPlayingTrack(media), '', 'seek jump is not playback progress');
+  event('seeked');
+  media.currentTime = 50.25;
+  event('timeupdate');
+  assert.equal(c.confirmedPlayingTrack(media), '1_6');
+  event('loadstart');
+  media.currentSrc = 'blob:reload';
+  event('playing');
+  for (const fn of [...timers.values()]) fn();
+  assert.equal(expired, 1);
+  media.currentTime = 51;
+  event('timeupdate');
+  assert.equal(c.confirmedPlayingTrack(media), '', 'an unbound reload with unchanged metadata ends as ambiguous');
   media.paused = true;
   assert.equal(c.confirmedPlayingTrack(media), '');
+  const firstMedia = { tagName: 'AUDIO', paused: false, currentSrc: 'blob:first', currentTime: 0 };
+  c.current = null;
+  c.lastConfirmedAudio = null;
+  const firstEvent = type => c.onMediaEvent({ type, target: firstMedia });
+  observed = '1_1';
+  firstEvent('playing');
+  firstMedia.currentTime = 0.25;
+  firstEvent('timeupdate');
+  assert.equal(c.confirmedPlayingTrack(firstMedia), '', 'first advance must not lock in stale initial metadata');
+  observed = '1_2';
+  for (const t of [0.5, 0.75, 1]) {
+    firstMedia.currentTime = t;
+    firstEvent('timeupdate');
+  }
+  assert.equal(c.confirmedPlayingTrack(firstMedia), '1_2');
   passed++;
   console.log('PASS confirmed Web playback requires an observed audio start and progress for that track');
 }

@@ -132,7 +132,7 @@
   // ---------------------------------------------------- отслеживание медиа
 
   // seeked и durationchange — чтобы своя полоса проигрывания знала позицию после перемотки и длину трека.
-  var MEDIA_EVENTS = ['play', 'playing', 'pause', 'ended', 'loadstart', 'loadedmetadata', 'emptied', 'seeked', 'durationchange', 'timeupdate'];
+  var MEDIA_EVENTS = ['play', 'playing', 'pause', 'ended', 'loadstart', 'loadedmetadata', 'emptied', 'seeking', 'seeked', 'durationchange', 'timeupdate'];
   var tracked = new Set();
   var current = null;
   // Последний трек доиграл до конца и ничего не запустилось следом. Отличается от паузы: плеер можно закрыть.
@@ -140,6 +140,35 @@
   var endedSeen = false;
   var audioStart = null;
   var lastConfirmedAudio = null;
+  var audioObservationTimer = 0;
+  var pagePlaySelection = null;
+
+  function armPagePlaybackChoice(id) {
+    var choice = pagePlaySelection;
+    if (!choice || choice.id !== id) return;
+    var media = currentMedia();
+    choice.baseline = media ? { media: media, src: media.currentSrc, paused: media.paused } : {};
+    choice.launch = null;
+    choice.reset = null;
+  }
+
+  function pagePlaybackChoice(media) {
+    var choice = pagePlaySelection;
+    if (!choice || choice.launch !== media) return null;
+    var baseline = choice.baseline;
+    return baseline.media !== media || baseline.src !== media.currentSrc ||
+      baseline.paused || choice.reset === media ? choice : null;
+  }
+
+  function confirmedPagePlaybackChoice(id, start) {
+    var choice = start && start.choice;
+    return id && choice && choice === pagePlaySelection && id === choice.id ? choice.token : '';
+  }
+
+  function clearAudioObservationTimer() {
+    if (audioObservationTimer) clearTimeout(audioObservationTimer);
+    audioObservationTimer = 0;
+  }
 
   function isActive(el) {
     return !el.paused && !el.ended;
@@ -149,31 +178,56 @@
     var el = event.target;
     if (event.type === 'timeupdate') {
       var start = audioStart;
-      if (start && start.media === el && !start.confirmed && isActive(el) && !el.seeking &&
+      if (start && start.media === el && !start.confirmed && !start.expired && isActive(el) && !el.seeking && !start.seeking &&
           el.currentSrc === start.src && el.currentTime > start.time) {
         var observed = playbackObservation(start, observedTrackId());
         if (observed !== start.id) {
           // VK может обновить идентификатор после playing. Ждём продвижения уже с новым наблюдением.
           start.id = observed;
           start.time = el.currentTime;
-        } else if (observed) {
+          start.progressed = false;
+        } else if (observed && (start.previous || start.progressed || start.src && audioUrlOf(observed) === start.src)) {
           start.confirmed = true;
           start.previous = null;
+          clearAudioObservationTimer();
           lastConfirmedAudio = start;
           scheduleReport();
+        } else if (observed) {
+          // При первом старте VK может обновить ID уже после первого продвижения.
+          start.progressed = true;
+          start.time = el.currentTime;
         }
       }
       return;
     }
+    if (pagePlaySelection && pagePlaySelection.baseline &&
+        (event.type === 'play' || event.type === 'loadstart')) {
+      pagePlaySelection.launch = el;
+      pagePlaySelection.reset = event.type === 'loadstart' ||
+        (pagePlaySelection.reset && pagePlaySelection.reset === el) ? el : null;
+    }
+    // Переключение элемента задаёт play(), а также захваченный DOM play. Поздний playing не меняет его.
+    if (event.type === 'playing' && current && current !== el) return;
     if (event.type === 'playing' && el.tagName === 'AUDIO') {
+      clearAudioObservationTimer();
       audioStart = { media: el, id: '', src: el.currentSrc, time: el.currentTime,
-        confirmed: false, previous: lastConfirmedAudio };
+        confirmed: false, previous: lastConfirmedAudio, choice: pagePlaybackChoice(el) };
+      var started = audioStart;
       audioStart.id = playbackObservation(audioStart, observedTrackId());
+      audioObservationTimer = setTimeout(function () {
+        audioObservationTimer = 0;
+        if (audioStart !== started || started.confirmed) return;
+        started.expired = true;
+        if (isActive(el) && !CONFIG.cacheWorker)
+          Diag.debug('музыка: ID воспроизведения не подтверждён');
+      }, 4000);
     } else if (audioStart && audioStart.media === el &&
                (event.type === 'play' || event.type === 'loadstart' || event.type === 'emptied' ||
-                event.type === 'ended')) {
+                event.type === 'ended' || event.type === 'pause')) {
       audioStart = null;
-    } else if (audioStart && audioStart.media === el && event.type === 'seeked' && !audioStart.confirmed) {
+      clearAudioObservationTimer();
+    } else if (audioStart && audioStart.media === el && (event.type === 'seeking' || event.type === 'seeked')) {
+      audioStart.seeking = event.type === 'seeking';
       audioStart.time = el.currentTime;
     }
     if (lastConfirmedAudio && lastConfirmedAudio.media === el &&
@@ -189,8 +243,11 @@
   }
 
   function playbackObservation(start, id) {
+    if (!id) return '';
+    // Совпадение с уже связанным в записи VK адресом проверяется отдельно от наблюдения строки.
+    if (start.src && audioUrlOf(id) === start.src) return id;
     var previous = start.previous;
-    if (!previous || !id) return id;
+    if (!previous) return id;
     var sameSource = !previous.interrupted && previous.media === start.media && previous.src === start.src;
     // Старое выделение не подтверждает новый источник, новое выделение не меняет старый источник.
     return sameSource === (previous.id === id) ? id : '';
@@ -307,7 +364,7 @@
 
   function confirmedPlayingTrack(media) {
     var start = audioStart;
-    return start && start.confirmed && start.media === media && isActive(media) &&
+    return start && start.confirmed && start.media === media && isActive(media) && !media.seeking &&
       media.currentSrc === start.src && observedTrackId() === start.id ? start.id : '';
   }
 
@@ -327,8 +384,10 @@
     var media = currentMedia();
     var position = media && isFinite(media.currentTime) ? Math.round(media.currentTime * 10) / 10 : 0;
     var duration = media && isFinite(media.duration) ? Math.round(media.duration * 10) / 10 : 0;
-    var audioUrl = audioUrlOf(nowFacts.id);
-    var audioSource = audioUrl ? musicStreamDetails(nowFacts.id, audioUrl) : null;
+    var playingTrackId = confirmedPlayingTrack(media);
+    var sourceId = playingTrackId || nowFacts.id;
+    var audioUrl = audioUrlOf(sourceId);
+    var audioSource = audioUrl ? musicStreamDetails(sourceId, audioUrl) : null;
     var message = JSON.stringify({
       type: 'state',
       playing: playing,
@@ -342,11 +401,12 @@
       // 4.0: обложка — для экрана блокировки и шторки (самая большая из тех, что страница дала плееру).
       cover: artworkOf(meta),
       // 4.46: какой трек играет и добавлен ли он к себе — кнопка «добавить» в плеере приложения (50_music.js).
-      trackId: nowFacts.id,
-      playingTrackId: confirmedPlayingTrack(media),
+      trackId: sourceId,
+      playingTrackId: playingTrackId,
+      playSelection: confirmedPagePlaybackChoice(playingTrackId, audioStart),
       trackAdded: nowFacts.added,
       audioUrl: audioUrl,
-      audioTrackId: audioSource ? nowFacts.id : '',
+      audioTrackId: audioSource ? sourceId : '',
       audioExpiresAt: audioSource ? audioSource.expiresAt : 0,
       audioObservedAt: audioSource ? audioSource.observedAt : 0
     });

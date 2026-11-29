@@ -404,6 +404,7 @@ class MainActivity : AppCompatActivity(),
         network.stop()
         handler.removeCallbacksAndMessages(null)
         PlaybackHub.detach(this)
+        if (::music.isInitialized) music.cancelPageSelection(notifyPage = false)
         fileChooser.cancel()
         clips.release()
         if (CommentsHub.request === commentsRequest) CommentsHub.request = null
@@ -1045,6 +1046,7 @@ class MainActivity : AppCompatActivity(),
     }
 
     override fun onPageLoadStarted() {
+        if (::music.isInitialized) music.cancelPageSelection(notifyPage = false)
         val startedUrl = webView.url
         if (startedUrl != null && reloadLoop.onStart(Uri.parse(startedUrl).path, android.os.SystemClock.elapsedRealtime())) {
             breakReloadLoop(startedUrl)
@@ -1086,6 +1088,7 @@ class MainActivity : AppCompatActivity(),
         !loadError.isShown && overlays.none { it.isShown }
 
     override fun onMainFrameError() {
+        music.cancelPageSelection()
         // Сбой фонового обновления: пользователь страницы не видит, просто попробуем позже.
         if (session.isRefreshing) return
         // Без сети свой экран показывает сохранённое, а не экран ошибки.
@@ -1194,8 +1197,7 @@ class MainActivity : AppCompatActivity(),
     // ------------------------------------------------------------ плеер
 
     private fun onMediaState(state: MediaState) {
-        if (!music.acceptsPageState(state)) return
-        applyMediaState(state)
+        music.reconcilePageState(state)?.let(::applyMediaState)
     }
 
     private fun applyMediaState(state: MediaState) {
@@ -1225,11 +1227,12 @@ class MainActivity : AppCompatActivity(),
     override fun onPlayerCommand(command: PlayerCommand) {
         // Команда могла прийти, когда WebView усыплён в фоне.
         wakeWeb()
+        if (command != PlayerCommand.PLAY) music.cancelPageSelection()
         bridge.send(command)
     }
 
     override fun onPlaybackTakenOver() {
-        music.cancelPageSelection()
+        music.cancelPageSelection(notifyPage = false)
         wakeWeb()
         bridge.music("nativeTakeover")
     }

@@ -356,6 +356,7 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
     override fun onUrlChanged(uri: Uri, isVideoSite: Boolean) {
         val music = !isVideoSite && Tab.MUSIC.matches(uri.path.orEmpty())
         if (music != onMusicPage) {
+            if (!music) cancelPageSelection()
             onMusicPage = music
             onPageChanged()
         }
@@ -544,7 +545,7 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
         // 4.99.6 (отчёт 22.10 23:33): нажатие на трек, который сейчас у плеера страницы, — пауза/продолжить. Раньше
         // команда «включить» уходила снова: VK ставил паузу, а проверка включения тут же нажимала «играть» — трек
         // нельзя было остановить нажатием.
-        if (ownPlayback == null && pageState.trackId.isNotEmpty() && pageState.trackId == track.id) {
+        if (!pageSelection.waiting && ownPlayback == null && pageState.trackId.isNotEmpty() && pageState.trackId == track.id) {
             logInfo("нажатие на играющий трек: пауза/продолжить", "играет" to pageState.playing)
             host.bridge.send(if (pageState.playing) com.example.vkweb.media.PlayerCommand.PAUSE else com.example.vkweb.media.PlayerCommand.PLAY)
             return
@@ -562,19 +563,36 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
         playOnPage(track.id, from)
     }
 
-    private val pageSelection = MusicPageSelection()
+    private val pageSelection = MusicPageSelection(
+        schedule = { action, delay -> mainHandler.postDelayed(action, delay) },
+        unschedule = { mainHandler.removeCallbacks(it) },
+        onTimeout = {
+            logInfo("выбор трека: воспроизведение не подтверждено")
+            host.bridge.music("cancelSelection", it)
+        },
+    )
 
-    fun acceptsPageState(state: MediaState): Boolean =
-        pageSelection.accept(state.playingTrackId, SystemClock.elapsedRealtime())
+    fun reconcilePageState(state: MediaState): MediaState? {
+        if (!pageSelection.acceptsToken(state.playSelection)) return null
+        pageSelection.confirm(state.playSelection, state.playingTrackId)
+        return if (!pageSelection.waiting) state else MediaState.IDLE.copy(
+            playing = state.playing, ended = state.ended, position = state.position, duration = state.duration,
+        )
+    }
 
-    fun cancelPageSelection() = pageSelection.clear()
+    fun cancelPageSelection(notifyPage: Boolean = true) {
+        val token = pageSelection.clear()
+        if (notifyPage && token != null) host.bridge.music("cancelSelection", token)
+    }
 
     private fun playOnPage(trackId: String, from: String) {
-        if (!pageSelection.select(trackId, SystemClock.elapsedRealtime())) return
-        pageState = MediaState.IDLE
-        if (ChatMusic.isActive) ChatMusic.stop()
-        show(pageState)
-        host.bridge.playTrack(trackId, from)
+        val token = pageSelection.select(trackId) ?: return
+        if (ChatMusic.isActive) {
+            pageState = MediaState.IDLE
+            ChatMusic.stop()
+            show(pageState)
+        }
+        host.bridge.playTrack(trackId, from, token)
     }
 
     // ------------------------------------------------------------ свой проигрыватель найденного (4.88)
@@ -650,7 +668,10 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
     /** Кнопки мини-плеера и плеера: тому, что сейчас на экране. */
     private fun command(command: com.example.vkweb.media.PlayerCommand) {
         if (ownPlayback != null && com.example.vkweb.media.ChatMusic.isActive) com.example.vkweb.media.ChatMusic.onPlayerCommand(command)
-        else host.bridge.send(command)
+        else {
+            if (command != com.example.vkweb.media.PlayerCommand.PLAY) cancelPageSelection()
+            host.bridge.send(command)
+        }
     }
 
     private fun seek(seconds: Double) {

@@ -38,6 +38,7 @@ data class MediaState(
     val audioObservedAt: Long = 0L,
     /** ID наблюдался у аудиоэлемента при фактическом начале и продвижении воспроизведения. */
     val playingTrackId: String = "",
+    val playSelection: String = "",
 ) {
     /** В плеере можно предложить «добавить к себе»: трек известен и его нет в музыке человека. */
     val canAddTrack: Boolean get() = trackId.isNotEmpty() && trackAdded == false
@@ -55,6 +56,7 @@ data class MediaState(
     companion object {
         /** Тип сообщения страницы (поле type). */
         const val TYPE = "state"
+        private val SELECTION_TOKEN = Regex("[a-f0-9-]{36}")
 
         /** Секунды из сообщения: не число или отрицательное — «неизвестно». */
         private fun seconds(value: Double): Double = if (value.isFinite() && value > 0) value else 0.0
@@ -110,6 +112,7 @@ data class MediaState(
                     audioExpiresAt = if (audioUrl.isNotEmpty()) expiresAt else 0L,
                     audioObservedAt = if (audioUrl.isNotEmpty()) StreamLifetime.observation(json.optLong("audioObservedAt"), now) else 0L,
                     playingTrackId = trackId.takeIf { json.optBoolean("playing") && json.optString("playingTrackId") == it }.orEmpty(),
+                    playSelection = json.optString("playSelection").takeIf(SELECTION_TOKEN::matches).orEmpty(),
                 )
             } catch (e: JSONException) {
                 null
