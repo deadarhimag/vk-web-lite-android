@@ -67,10 +67,14 @@
       if (!found) last = '';
       return found;
     }
+    var playingSelector = '.audio_item.audio_item_playing,[data-audio-id][data-state="playing"],[data-full-id][data-state="playing"]';
     function current() {
-      var candidates = nodes(document, '.audio_item[class*="playing"],.audio_item[class*="_current"],.audio_item[class*="--current"],' +
+      return currentId('.audio_item[class*="playing"],.audio_item[class*="_current"],.audio_item[class*="--current"],' +
         '[data-audio][aria-current="true"],[data-audio-id][aria-current="true"],[data-audio][aria-selected="true"],' +
-        '[data-audio-id][data-state="playing"],[data-full-id][data-state="playing"]');
+        playingSelector);
+    }
+    function currentId(selector) {
+      var candidates = nodes(document, selector);
       var id = '';
       for (var i = 0; i < candidates.length; i++) {
         var candidate = identity(candidates[i]);
@@ -80,5 +84,5 @@
       }
       return id;
     }
-    return { find: find, rows: rows, identity: identity, current: current, last: function () { return last; } };
+    return { find: find, rows: rows, identity: identity, current: current, playing: function () { return currentId(playingSelector); }, last: function () { return last; } };
   })();

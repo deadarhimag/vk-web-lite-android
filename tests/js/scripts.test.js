@@ -1255,6 +1255,54 @@ test('трафик: сводку забирает приложение из об
   assert.strictEqual(w.eval("(function(){var t=window.__vkNetTap.trafficMessage();return t?'есть':''})()"), '', 'после выдачи период новый — пусто');
 });
 
+test('музыка: фактическое состояние, ID и исполнение выбора передаются отдельно', async () => {
+  const w = musicPage('https://m.vk.ru/audio?act=block&block=MINE', item(1) + item(2) + '<audio></audio>');
+  try {
+    w.sessionStorage.setItem('vkweb_my_audios_block', 'MINE');
+    const audio = w.document.querySelector('audio');
+    const first = w.document.querySelector('[data-id="2_1"]');
+    const second = w.document.querySelector('[data-id="2_2"]');
+    const state = () => w.sent.map(JSON.parse).filter(s => s.type === 'state').at(-1);
+    let paused = false;
+    Object.defineProperty(audio, 'paused', { get: () => paused });
+    Object.defineProperty(audio, 'currentSrc', { value: 'blob:fixture' });
+    audio.pause = () => { paused = true; audio.dispatchEvent(new w.Event('pause')); };
+    first.classList.add('audio_item_current');
+    audio.dispatchEvent(new w.Event('play'));
+    audio.dispatchEvent(new w.Event('playing'));
+    await wait(320);
+    assert.equal(state().playing, true);
+    assert.equal(state().playingTrackId, '', 'выделение не подтверждает ID для автокэша');
+
+    second.classList.add('audio_item_playing');
+    await wait(320);
+    assert.equal(state().playingTrackId, '2_2', 'новый явный маркер VK читается без смены blob');
+    assert.equal(state().audioUrl, '', 'наблюдаемый blob не выдаётся на скачивание');
+
+    w.__vkLite.music('nativeTakeover', 'muted-owner');
+    paused = false;
+    audio.dispatchEvent(new w.Event('play'));
+    assert.equal(paused, true, 'запоздалый старт страницы остановлен при нативном владении');
+    w.__vkLite.music('nativeRelease');
+    const token = 'd1eb975e-7725-4471-a1fa-38401a39af98';
+    w.__vkLite.music('play', '2_1', 'my', token);
+    await wait(320);
+    assert.equal(state().playSelection, token);
+    assert.equal(state().playDispatched, true);
+    assert.equal(state().playing, false, 'исполнение клика не подтверждает звук');
+    assert.equal(state().playingTrackId, '');
+    w.__vkLite.music('cancelSelection', token);
+    await wait(320);
+    assert.equal(state().playSelection, '');
+    const count = w.sent.length;
+    w.__vkLite.music('cancelSelection', token);
+    await wait(320);
+    assert.ok(w.sent.slice(count).map(JSON.parse).some(s => s.type === 'state'));
+  } finally {
+    w.close();
+  }
+});
+
 test('музыка: «назад» включает трек перед играющим (по выделенной строке списка)', async () => {
   const w = musicPage('https://m.vk.ru/audio?act=block&block=MINE', item(1) + item(2) + item(3));
   w.sessionStorage.setItem('vkweb_my_audios_block', 'MINE');

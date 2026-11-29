@@ -5,6 +5,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.webkit.WebView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.example.vkweb.config.AppConfig
 import com.example.vkweb.diag.AppLog
 import com.example.vkweb.diag.DiagnosticMessages
@@ -49,6 +51,7 @@ class PageBridge(
     private val inbox = MessageInbox("page-bridge")
     private val main = Handler(Looper.getMainLooper())
     private var webView: WebView? = null
+    private var mutedWebAudio = ""
 
     /** Экран закрыт ([dispose]): сообщения больше не доставляются, команды не отправляются. */
     @Volatile private var disposed = false
@@ -69,6 +72,7 @@ class PageBridge(
     }
 
     fun install(webView: WebView): Boolean {
+        if (this.webView !== webView) mutedWebAudio = ""
         this.webView = webView
         // Приём — общий с окнами чтения сообщений (BridgeListener, 4.67).
         if (!BridgeListener.install(webView, AppConfig.JS_BRIDGE_NAME, inbox, ::route)) {
@@ -128,6 +132,40 @@ class PageBridge(
         // Звук трека идёт с серверов видео (4.88): после команды плеера его файлам можно грузиться и под своим экраном.
         PageMedia.noteAudioCommand()
         call("command", command.js)
+    }
+
+    val pageAudioMuted: Boolean get() = mutedWebAudio.isNotEmpty()
+
+    fun takePageAudio() {
+        if (pageAudioMuted || setPageAudioMuted(true)) mutedWebAudio = java.util.UUID.randomUUID().toString()
+        syncPageAudio()
+    }
+
+    fun syncPageAudio() {
+        music("nativeTakeover", mutedWebAudio.takeIf { it.isNotEmpty() })
+    }
+
+    fun matchesPageAudioIntent(token: String): Boolean = pageAudioMuted && token == mutedWebAudio
+
+    /** После остановки нативного backend. При ошибке явная команда может повторить снятие mute. */
+    fun releasePageAudio(): Boolean {
+        if (!pageAudioMuted) return true
+        if (!setPageAudioMuted(false)) return false
+        mutedWebAudio = ""
+        music("nativeRelease")
+        return true
+    }
+
+    private fun setPageAudioMuted(muted: Boolean): Boolean {
+        val view = webView ?: return false
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) return false
+        return try {
+            WebViewCompat.setAudioMuted(view, muted)
+            true
+        } catch (e: RuntimeException) {
+            AppLog.w(LogTag.BRIDGE, "не удалось изменить звук страницы", "ошибка" to e.javaClass.simpleName)
+            false
+        }
     }
 
     /** Перейти на [url] силами страницы, не перезагружая её (плеер VK продолжает играть). */

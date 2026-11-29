@@ -25,6 +25,7 @@ import com.example.vkweb.media.MusicSection
 import com.example.vkweb.media.MusicTrack
 import com.example.vkweb.media.PlaylistEntry
 import com.example.vkweb.media.PlaylistsPayload
+import com.example.vkweb.media.PlaybackHub
 import com.example.vkweb.ui.MusicPanel
 import com.example.vkweb.ui.PlayerSheet
 import com.example.vkweb.web.PageBridge
@@ -545,9 +546,9 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
         // 4.99.6 (отчёт 22.10 23:33): нажатие на трек, который сейчас у плеера страницы, — пауза/продолжить. Раньше
         // команда «включить» уходила снова: VK ставил паузу, а проверка включения тут же нажимала «играть» — трек
         // нельзя было остановить нажатием.
-        if (!pageSelection.waiting && ownPlayback == null && pageState.trackId.isNotEmpty() && pageState.trackId == track.id) {
+        if (!pageSelection.waiting && !chatMusic.isActive && pageState.trackId.isNotEmpty() && pageState.trackId == track.id) {
             logInfo("нажатие на играющий трек: пауза/продолжить", "играет" to pageState.playing)
-            host.bridge.send(if (pageState.playing) com.example.vkweb.media.PlayerCommand.PAUSE else com.example.vkweb.media.PlayerCommand.PLAY)
+            command(if (pageState.playing) com.example.vkweb.media.PlayerCommand.PAUSE else com.example.vkweb.media.PlayerCommand.PLAY)
             return
         }
         // 4.95: трек из кэша играет приложение — из файла, без сети. 4.88: у найденного поиском есть адрес звука, а нажать
@@ -567,14 +568,14 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
         schedule = { action, delay -> mainHandler.postDelayed(action, delay) },
         unschedule = { mainHandler.removeCallbacks(it) },
         onTimeout = {
-            logInfo("выбор трека: воспроизведение не подтверждено")
+            logInfo("выбор трека: страница не подтвердила команду")
             host.bridge.music("cancelSelection", it)
         },
     )
 
     fun reconcilePageState(state: MediaState): MediaState? {
         if (!pageSelection.acceptsToken(state.playSelection)) return null
-        pageSelection.confirm(state.playSelection, state.playingTrackId)
+        if (state.playDispatched) pageSelection.dispatched(state.playSelection)
         return if (!pageSelection.waiting) state else MediaState.IDLE.copy(
             playing = state.playing, ended = state.ended, position = state.position, duration = state.duration,
         )
@@ -587,12 +588,20 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
 
     private fun playOnPage(trackId: String, from: String) {
         val token = pageSelection.select(trackId) ?: return
-        if (ChatMusic.isActive) {
+        if (ChatMusic.isActive || ChatMusic.isStopping) {
             pageState = MediaState.IDLE
-            ChatMusic.stop()
             show(pageState)
+            ChatMusic.stop { dispatchPageChoice(trackId, from, token) }
+        } else dispatchPageChoice(trackId, from, token)
+    }
+
+    private fun dispatchPageChoice(trackId: String, from: String, token: String) {
+        if (!pageSelection.isPending(token)) return
+        if (host.bridge.releasePageAudio()) host.bridge.playTrack(trackId, from, token)
+        else {
+            cancelPageSelection()
+            host.showToast(R.string.music_playback_unavailable)
         }
-        host.bridge.playTrack(trackId, from, token)
     }
 
     // ------------------------------------------------------------ свой проигрыватель найденного (4.88)
@@ -645,39 +654,30 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
     }
 
     private fun cachePlayingTrack() {
+        if (pageSelection.waiting || ownPlayback == null && ChatMusic.isActive) return
         val native = if (ownPlayback != null) ChatMusic.snapshot() else null
         val id = if (native == null) pageState.playingTrackId else native.track?.id.orEmpty()
         val playing = if (native == null) pageState.playing else native.state.playing
         val track = panel.trackForId(id)
-        val page = track?.let(::pageUrlFor)
+        val page = track?.let { pageUrlFor(it) ?: MusicCacheWorker.MY_PAGE }
         val direct = track?.takeIf { native == null && pageState.audioUrl.isNotEmpty() }?.let {
             MusicDownload.of(it, pageState.audioUrl, page ?: MusicRecovery.DEFAULT_PAGE,
                 pageState.audioExpiresAt, pageState.audioObservedAt)
         }
-        val eligible = host.isOnline && track != null && !MusicCache.isCached(id) &&
-            (direct != null || page != null || track.currentStreamUrl().isNotEmpty())
+        val eligible = host.isOnline && track != null && !MusicCache.isCached(id)
         val cancellation = MusicDownloadStarter.cancellationGeneration()
         if (!listeningCache.begin(id, host.settings.cacheMusic, playing, eligible, cancellation) || track == null) return
         logInfo("автокэш прослушивания", "готовый источник" to (direct != null || track.currentStreamUrl().isNotEmpty()))
         enqueue(listOf(track), page, CacheBatch(1) { result ->
-            if (listeningCache.finish(result.cancelled > 0, MusicDownloadStarter.cancellationGeneration()))
+            if (listeningCache.finish(result.cancelled > 0, MusicDownloadStarter.cancellationGeneration(), result.failed > 0))
                 cachePlayingTrack()
         }, observed = direct, listening = true)
     }
 
-    /** Кнопки мини-плеера и плеера: тому, что сейчас на экране. */
-    private fun command(command: com.example.vkweb.media.PlayerCommand) {
-        if (ownPlayback != null && com.example.vkweb.media.ChatMusic.isActive) com.example.vkweb.media.ChatMusic.onPlayerCommand(command)
-        else {
-            if (command != com.example.vkweb.media.PlayerCommand.PLAY) cancelPageSelection()
-            host.bridge.send(command)
-        }
-    }
+    /** Кнопки мини-плеера и плеера идут тому же владельцу, что гарнитура и уведомление. */
+    private fun command(command: com.example.vkweb.media.PlayerCommand) = PlaybackHub.send(command)
 
-    private fun seek(seconds: Double) {
-        if (ownPlayback != null && com.example.vkweb.media.ChatMusic.isActive) com.example.vkweb.media.ChatMusic.seekTo((seconds * 1000).toInt())
-        else host.bridge.seek(seconds)
-    }
+    private fun seek(seconds: Double) = PlaybackHub.seek(seconds)
 
     /**
      * Следить за своим проигрывателем: его трек — в мини-плеере и выделен в списке. Слушатель держит экран слабой

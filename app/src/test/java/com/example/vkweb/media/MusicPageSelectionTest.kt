@@ -20,7 +20,7 @@ class MusicPageSelectionTest {
     }
 
     @Test
-    fun onlyLatestConfirmedChoiceCanTakeOwnership() {
+    fun onlyLatestDispatchedChoiceCompletesWaitingWithoutTrackIdentity() {
         val fixture = Fixture()
         val selection = fixture.selection
         val first = selection.select("1_2")!!
@@ -31,13 +31,11 @@ class MusicPageSelectionTest {
         assertNotEquals(first, latest)
         oldTimer.run()
         for (token in listOf("", first, other)) {
-            selection.confirm(token, "1_2")
+            selection.dispatched(token)
             assertTrue(selection.waiting)
         }
         assertFalse(selection.acceptsToken(first))
-        selection.confirm(latest, "1_3")
-        assertTrue(selection.waiting)
-        selection.confirm(latest, "1_2")
+        selection.dispatched(latest)
         assertFalse(selection.waiting)
         assertTrue(selection.acceptsToken(latest))
         assertTrue(fixture.timers.isEmpty())
@@ -68,6 +66,7 @@ class MusicPageSelectionTest {
         val page = object : PlaybackHub.Target {
             override fun onPlayerCommand(command: PlayerCommand) { events += "page_$command" }
             override fun onPlaybackTakenOver() { selection.clear(); events += "native_owns" }
+            override fun onPlaybackReleased() { events += "page_released" }
         }
         val native = object : PlaybackHub.Target {
             override fun onPlayerCommand(command: PlayerCommand) { events += "native_$command" }
@@ -82,9 +81,12 @@ class MusicPageSelectionTest {
             assertTrue(fixture.expired.isEmpty())
             assertNotNull(selection.select("1_2"))
             PlaybackHub.send(PlayerCommand.NEXT)
+            PlaybackHub.release(page)
+            PlaybackHub.send(PlayerCommand.PLAY)
+            PlaybackHub.release(native)
             PlaybackHub.release(native)
             PlaybackHub.send(PlayerCommand.PAUSE)
-            assertEquals(listOf("native_owns", "native_NEXT", "page_PAUSE"), events)
+            assertEquals(listOf("native_owns", "native_NEXT", "native_PLAY", "page_released", "page_PAUSE"), events)
         } finally {
             PlaybackHub.release(native)
             PlaybackHub.detach(page)

@@ -6,6 +6,18 @@ import org.junit.Test
 
 class MusicListeningCacheTest {
     @Test
+    fun transientFailureAllowsOneRetryAndDoesNotDuplicateRunningWork() {
+        val cache = MusicListeningCache()
+        assertTrue(cache.begin("1_2", enabled = true, playing = true, eligible = true))
+        assertFalse(cache.begin("1_2", enabled = true, playing = true, eligible = true))
+        assertTrue(cache.finish(failed = true))
+        assertFalse(cache.begin("1_2", enabled = true, playing = false, eligible = true))
+        assertTrue(cache.begin("1_2", enabled = true, playing = true, eligible = true))
+        assertTrue(cache.finish(failed = true))
+        assertFalse(cache.begin("1_2", enabled = true, playing = true, eligible = true))
+    }
+
+    @Test
     fun cancellingTheQueueDoesNotStartTheWaitingListeningEpisode() {
         val cache = MusicListeningCache()
         assertTrue(cache.begin("1_2", true, true, true))

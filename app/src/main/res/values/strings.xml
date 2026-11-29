@@ -114,6 +114,7 @@
     <string name="music_cached">В кэше</string>
     <string name="music_cache_started">Кэширую: %1$s</string>
     <string name="music_cache_saved">В кэше: %1$s</string>
+    <string name="music_playback_unavailable">Не удалось восстановить звук страницы. Повторите воспроизведение</string>
     <string name="music_cache_failed">Не удалось кэшировать: %1$s</string>
     <string name="music_cache_offline">Без сети кэшировать нельзя</string>
     <string name="music_cache_removed">Трек удалён из кэша</string>

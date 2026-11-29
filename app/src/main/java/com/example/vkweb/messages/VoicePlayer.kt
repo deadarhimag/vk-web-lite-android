@@ -177,6 +177,11 @@ object VoicePlayer {
         publish()
     }
 
+    /** После уже поставленных в очередь освобождений, снова в главном потоке. */
+    fun afterPendingRelease(action: () -> Unit) {
+        media.post { main.post { action() } }
+    }
+
     private fun closePlayback() {
         main.removeCallbacks(tick)
         main.removeCallbacks(prepareWatchdog)

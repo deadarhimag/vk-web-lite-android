@@ -30,12 +30,14 @@ internal class MusicPageSelection(
         return attempt.token
     }
 
+    fun isPending(token: String): Boolean = pending?.token == token
+
     fun acceptsToken(token: String): Boolean =
         token.isEmpty() || token == pending?.token || token == completedToken
 
-    fun confirm(token: String, playingTrackId: String) {
+    fun dispatched(token: String) {
         val attempt = pending ?: return
-        if (token != attempt.token || playingTrackId != attempt.id) return
+        if (token != attempt.token) return
         clear()
         completedToken = token
     }

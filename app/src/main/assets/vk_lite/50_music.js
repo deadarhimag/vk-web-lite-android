@@ -218,6 +218,11 @@
 
   var lastClicked = null;
 
+  function markPagePlayDispatched(id) {
+    if (pagePlaySelection && pagePlaySelection.id === id) pagePlaySelection.dispatched = true;
+    scheduleReport();
+  }
+
   function cancelPagePlayback() {
     playbackGeneration++;
     lastClicked = null;
@@ -249,8 +254,8 @@
     var cur = currentMedia();
     var same = !!(md && info && cur && !cur.paused && normTitle(md.title) === normTitle(info.title));
     lastClicked = { el: el, at: Date.now(), retried: same };
-    armPagePlaybackChoice(id);
     el.click();
+    markPagePlayDispatched(id);
   }
 
   /**
@@ -1160,6 +1165,9 @@
 
   if (typeof MutationObserver === 'function') {
     new MutationObserver(function (mutations) {
+      if (actuallyPlaying && mutations.some(function (event) {
+        return event.type === 'attributes' && event.target.matches('.audio_item,[data-audio-id],[data-full-id]');
+      })) scheduleReport();
       if (!mutations.some(function (event) { return event.addedNodes.length; }) || !isMusicPage()) return;
       // Список, в который добавились треки, разбираем один раз на пачку, а не на каждый трек: при догрузке 50 строк в
       // список из 500 это были тысячи разборов (код ревью 3.59).
@@ -1178,7 +1186,7 @@
           onPlaylistNode(n);
         }
       }
-    }).observe(document, { childList: true, subtree: true });
+    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'data-state'] });
   }
 
   function loadMoreTracks() {
@@ -1822,11 +1830,27 @@
   // Поиск мог полностью загрузить новую страницу: ожидание продолжается на ней.
   if (stored(CHAT_PLAY_KEY)) setTimeout(pollChatPending, 500);
 
+  document.addEventListener('click', function (event) {
+    if (!pageAudioBlocked || !event.isTrusted || !event.target.closest) return;
+    var control = event.target.closest('audio,video,.audio_item,[data-audio-id],[data-full-id]');
+    if (!control) return;
+    if (control.tagName !== 'AUDIO' && control.tagName !== 'VIDEO') {
+      var button = event.target.closest('.ai_play,[class*="play_btn"],[class*="PlayButton"],button[aria-label^="Воспроизвести"]');
+      if (!MusicRows.identity(control) || event.target !== control && (!button || !control.contains(button))) return;
+    }
+    var bridge = window[CONFIG.bridge];
+    if (!bridge || typeof bridge.postMessage !== 'function') return;
+    pageAudioIntent = true;
+    bridge.postMessage(JSON.stringify({ type: 'webMusicIntent', token: pageAudioBlocked }));
+  }, true);
+
   /** Команды своего экрана музыки: 'play' + id трека, 'more' — следующая порция, 'sync' — прислать список. */
   function music(action, id, extra, token) {
     if (action === 'cancelSelection') {
       if (pagePlaySelection && pagePlaySelection.token === id) {
         cancelPagePlayback();
+      }
+      if (!pagePlaySelection) {
         lastSent = '';
         scheduleReport();
       }
@@ -1834,7 +1858,18 @@
     }
     if (action === 'nativeTakeover') {
       cancelPagePlayback();
+      store(CHAT_PLAY_KEY, null);
+      pageAudioIntent = false;
+      pageAudioBlocked = id || false;
       command('pause');
+      if (pageAudioBlocked) tracked.forEach(function (el) { if (isActive(el)) el.pause(); });
+      return true;
+    }
+    if (action === 'nativeRelease') {
+      pageAudioIntent = false;
+      pageAudioBlocked = false;
+      lastSent = '';
+      scheduleReport();
       return true;
     }
     if (action === 'diagnostics') { MusicDiagnostics.capture('native-' + String(id || 'snapshot')); return true; }
@@ -1850,6 +1885,7 @@
     if (action === 'add' && id) return addTrack(String(id));
     if (action === 'follow' && id) return followPlaylist(String(id), String(extra || ''));
     if (action === 'play' && id) {
+      if (pageAudioBlocked) return false;
       cancelPagePlayback();
       if (typeof token === 'string' && /^[a-f0-9-]{36}$/.test(token))
         pagePlaySelection = { id: String(id), token: token, route: location.href };
@@ -1860,6 +1896,7 @@
       var done = function (route, ok) {
         traceMusic('включение №' + seq + ': путь=' + route + ', результат=' + (ok ? 'команда выполнена' : 'не выполнено'));
         if (ok) verifyPlay(seq);
+        else markPagePlayDispatched(id);
         return ok;
       };
       traceMusic('включение №' + seq + ': трек=' + id + ', откуда=' + (extra || '-') + ', ' + pageFacts() +
@@ -1905,8 +1942,8 @@
         // Трека нет в вёрстке — плеер страницы его не знает и бросает исключение: раньше оно уходило наверх, команда
         // возвращала null, и в журнале не было ни результата, ни причины.
         try {
-          armPagePlaybackChoice(id);
           window.audioplayer.playPause(new MouseEvent('click'), String(id));
+          markPagePlayDispatched(id);
         } catch (e) {
           Diag.event('warn', 'музыка: включение №' + seq + ': плеер страницы не знает трек: ' + String(e && e.message || e).slice(0, 120));
           return done('запасной путь плеера страницы: ошибка', false);
@@ -2110,7 +2147,7 @@
    */
   function playingTrackFacts(media) {
     if (!media || media.tagName !== 'AUDIO') return { id: '', added: null };
-    var id = currentTrackId();
+    var id = observedTrackId();
     if (!id || !/^-?\d{1,12}_\d{1,12}$/.test(id)) return { id: '', added: null };
     var known = musicTracks[id];
     if (known) return { id: id, added: !!known.added };

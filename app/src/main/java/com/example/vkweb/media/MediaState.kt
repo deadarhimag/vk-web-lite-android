@@ -36,9 +36,10 @@ data class MediaState(
     val audioUrl: String = "",
     val audioExpiresAt: Long = 0L,
     val audioObservedAt: Long = 0L,
-    /** ID наблюдался у аудиоэлемента при фактическом начале и продвижении воспроизведения. */
+    /** ID фактически играющего аудио. Пустой при неоднозначном сигнале. */
     val playingTrackId: String = "",
     val playSelection: String = "",
+    val playDispatched: Boolean = false,
 ) {
     /** В плеере можно предложить «добавить к себе»: трек известен и его нет в музыке человека. */
     val canAddTrack: Boolean get() = trackId.isNotEmpty() && trackAdded == false
@@ -113,6 +114,7 @@ data class MediaState(
                     audioObservedAt = if (audioUrl.isNotEmpty()) StreamLifetime.observation(json.optLong("audioObservedAt"), now) else 0L,
                     playingTrackId = trackId.takeIf { json.optBoolean("playing") && json.optString("playingTrackId") == it }.orEmpty(),
                     playSelection = json.optString("playSelection").takeIf(SELECTION_TOKEN::matches).orEmpty(),
+                    playDispatched = json.optBoolean("playDispatched"),
                 )
             } catch (e: JSONException) {
                 null

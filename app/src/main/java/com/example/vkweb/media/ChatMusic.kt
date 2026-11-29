@@ -52,11 +52,17 @@ object ChatMusic : PlaybackHub.Target {
     var onTrackFailed: ((ChatQueue.Track) -> Boolean)? = null
 
     val isActive: Boolean get() = queue?.current != null
+    var isStopping = false
+        private set
+    private var playbackRevision = 0L
     val current: ChatQueue.Track? get() = queue?.current
 
     fun snapshot(): Snapshot {
         val q = queue
-        return Snapshot(q?.current, q?.index ?: -1, q?.tracks?.size ?: 0, if (VoicePlayer.isMusic) VoicePlayer.currentState else VoicePlayer.State())
+        val track = q?.current
+        val state = if (track != null && VoicePlayer.isMusic && VoicePlayer.currentUrl == track.url)
+            VoicePlayer.currentState else VoicePlayer.State()
+        return Snapshot(track, q?.index ?: -1, q?.tracks?.size ?: 0, state)
     }
 
     fun addListener(listener: (Snapshot) -> Unit) {
@@ -77,6 +83,8 @@ object ChatMusic : PlaybackHub.Target {
      */
     fun play(context: Context, tracks: List<ChatQueue.Track>, startIndex: Int, onFinished: ((String) -> Unit)? = null) {
         if (tracks.isEmpty()) return
+        playbackRevision++
+        isStopping = false
         app = context.applicationContext
         voiceSpeed = PlaybackSpeed.valid(prefs(context).getFloat(SPEED_KEY, 1f))
         val local = InAppQueue.withCached(tracks, MusicCache::uriFor)
@@ -180,14 +188,13 @@ object ChatMusic : PlaybackHub.Target {
     /** Очередь кончилась сама: остановиться и сообщить [onFinished] (после остановки — он может включить новую). */
     private fun finish(lastId: String) {
         val callback = onFinished
-        stop()
-        callback?.invoke(lastId)
+        stop { callback?.invoke(lastId) }
     }
 
     /** Закончить музыку из переписки: звук, уведомление, управление кнопками. */
-    fun stop() {
+    fun stop(onReleased: () -> Unit = {}) {
         val wasActive = queue != null
-        silence()
+        silence(onReleased)
         if (wasActive) app?.let { MusicService.stop(it) }
         clearPublished()
     }
@@ -204,7 +211,9 @@ object ChatMusic : PlaybackHub.Target {
     }
 
     /** Общее у [stop] и [yieldToPage] (4.66): очередь забыта, свой звук остановлен, проигрыватель отдан. */
-    private fun silence() {
+    private fun silence(onReleased: () -> Unit = {}) {
+        val revision = ++playbackRevision
+        val waitForRelease = isStopping || queue != null
         queue = null
         onFinished = null
         VoicePlayer.musicListener = null
@@ -213,7 +222,19 @@ object ChatMusic : PlaybackHub.Target {
             switching = true
             try { VoicePlayer.stop() } finally { switching = false }
         }
-        PlaybackHub.release(this)
+        if (!waitForRelease) {
+            PlaybackHub.release(this)
+            onReleased()
+            return
+        }
+        isStopping = true
+        VoicePlayer.afterPendingRelease {
+            if (playbackRevision == revision) {
+                isStopping = false
+                PlaybackHub.release(this)
+                onReleased()
+            }
+        }
     }
 
     /** Показанное о треке забыто — подписчики (полоса в переписке, уведомление) узнают сразу. */

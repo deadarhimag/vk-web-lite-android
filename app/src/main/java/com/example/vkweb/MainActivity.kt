@@ -557,6 +557,13 @@ class MainActivity : AppCompatActivity(),
     private fun installComments() {
         CommentsHub.request = commentsRequest
         CommentsHub.send = commentsSend
+        bridge.on("webMusicIntent", { it.optString("token") }) { token ->
+            if (bridge.matchesPageAudioIntent(token)) {
+                val native = com.example.vkweb.media.ChatMusic
+                if (native.isActive || native.isStopping) native.stop { restoreWebAudio() }
+                else restoreWebAudio()
+            }
+        }
         bridge.on(CommentsPage.TYPE, CommentsPage::fromJson) { CommentsHub.deliver(it) }
         bridge.on(CommentSent.TYPE, CommentSent::fromJson) { CommentsHub.deliver(it) }
     }
@@ -810,6 +817,7 @@ class MainActivity : AppCompatActivity(),
         AppLog.i(LogTag.MEDIA, "трек из переписки", "номер" to request.trackId.ifEmpty { "нет" })
         handler.removeCallbacks(chatTrackCheck)
         openFromChat(AppConfig.SITE_ORIGIN + ChatTrackRequest.MUSIC_PATH)
+        if (com.example.vkweb.media.ChatMusic.isActive) com.example.vkweb.media.ChatMusic.stop()
         chatTrack = request
         musicFromChat = true
     }
@@ -838,9 +846,20 @@ class MainActivity : AppCompatActivity(),
         request.started = true
         handler.postDelayed({
             if (chatTrack !== request) return@postDelayed
-            bridge.playFromChat(request.trackId, request.title)
-            if (request.trackId.isNotEmpty()) handler.postDelayed(chatTrackCheck, CHAT_TRACK_CHECK_MS) else showPageForChatTrack()
+            val native = com.example.vkweb.media.ChatMusic
+            if (native.isStopping) native.stop { playChatTrackOnPage(request) }
+            else playChatTrackOnPage(request)
         }, CHAT_TRACK_PAGE_DELAY_MS)
+    }
+
+    private fun playChatTrackOnPage(request: ChatTrackRequest) {
+        if (chatTrack !== request || com.example.vkweb.media.ChatMusic.isActive) return
+        if (!restoreWebAudio()) {
+            showPageForChatTrack()
+            return
+        }
+        bridge.playFromChat(request.trackId, request.title)
+        if (request.trackId.isNotEmpty()) handler.postDelayed(chatTrackCheck, CHAT_TRACK_CHECK_MS) else showPageForChatTrack()
     }
 
     /** Трек так и не заиграл: показываем саму страницу VK — там результаты поиска, человек выберет сам. */
@@ -1073,6 +1092,7 @@ class MainActivity : AppCompatActivity(),
     }
 
     override fun onPageFinished(url: String?) {
+        if (bridge.pageAudioMuted) bridge.syncPageAudio()
         // 4.54: заставка запуска держится до первой загруженной страницы (не дольше секунды — SplashHold).
         com.example.vkweb.ui.SplashHold.ready = true
         if (clearHistoryOnLoad) {
@@ -1197,7 +1217,7 @@ class MainActivity : AppCompatActivity(),
     // ------------------------------------------------------------ плеер
 
     private fun onMediaState(state: MediaState) {
-        music.reconcilePageState(state)?.let(::applyMediaState)
+        if (!bridge.pageAudioMuted) music.reconcilePageState(state)?.let(::applyMediaState)
     }
 
     private fun applyMediaState(state: MediaState) {
@@ -1228,13 +1248,26 @@ class MainActivity : AppCompatActivity(),
         // Команда могла прийти, когда WebView усыплён в фоне.
         wakeWeb()
         if (command != PlayerCommand.PLAY) music.cancelPageSelection()
-        bridge.send(command)
+        if (command != PlayerCommand.PLAY || restoreWebAudio()) bridge.send(command)
+    }
+
+    private fun restoreWebAudio(): Boolean {
+        if (bridge.releasePageAudio()) return true
+        Notice.show(this, R.string.music_playback_unavailable)
+        return false
     }
 
     override fun onPlaybackTakenOver() {
+        chatTrack = null
+        handler.removeCallbacks(chatTrackCheck)
         music.cancelPageSelection(notifyPage = false)
         wakeWeb()
-        bridge.music("nativeTakeover")
+        bridge.takePageAudio()
+        if (bridge.pageAudioMuted) applyMediaState(MediaState.IDLE)
+    }
+
+    override fun onPlaybackReleased() {
+        bridge.releasePageAudio()
     }
 
     override fun onSeekRequested(seconds: Double) {
