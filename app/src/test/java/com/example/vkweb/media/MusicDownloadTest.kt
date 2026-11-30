@@ -7,6 +7,23 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class MusicDownloadTest {
+    @Test fun selectedIdDoesNotConfirmPlaybackOrAnUnrelatedSource() {
+        val payload = JSONObject().put("type", "state").put("playing", true)
+            .put("trackId", "2_1").put("selectedMusicId", "2_2")
+            .put("selectionRoute", "/audio".hashCode())
+            .put("audioTrackId", "2_2").put("audioUrl", "https://cs1.vkuseraudio.ru/fixture.mp3")
+            .put("audioExpiresAt", 2000)
+        val state = MediaState.fromJson(payload.toString(), now = 1000)!!
+        assertEquals("2_2", state.selectedMusicId)
+        assertEquals("/audio".hashCode(), state.selectionRoute)
+        assertEquals("", state.playingTrackId)
+        assertEquals("", state.audioUrl)
+        payload.put("playing", false)
+        assertEquals("", MediaState.fromJson(payload.toString())?.selectedMusicId)
+        payload.put("playing", true).put("selectedMusicId", "invalid")
+        assertEquals("", MediaState.fromJson(payload.toString())?.selectedMusicId)
+    }
+
 
     @Test
     fun prefersLargeCoverAndKeepsTags() {

@@ -40,6 +40,9 @@ data class MediaState(
     val playingTrackId: String = "",
     val playSelection: String = "",
     val playDispatched: Boolean = false,
+    /** Однозначная текущая строка музыки страницы для автокэша выбора. */
+    val selectedMusicId: String = "",
+    val selectionRoute: Int? = null,
 ) {
     /** В плеере можно предложить «добавить к себе»: трек известен и его нет в музыке человека. */
     val canAddTrack: Boolean get() = trackId.isNotEmpty() && trackAdded == false
@@ -115,6 +118,9 @@ data class MediaState(
                     playingTrackId = trackId.takeIf { json.optBoolean("playing") && json.optString("playingTrackId") == it }.orEmpty(),
                     playSelection = json.optString("playSelection").takeIf(SELECTION_TOKEN::matches).orEmpty(),
                     playDispatched = json.optBoolean("playDispatched"),
+                    selectedMusicId = json.optString("selectedMusicId")
+                        .takeIf { json.optBoolean("playing") && com.example.vkweb.config.VkIds.isMediaId(it) }.orEmpty(),
+                    selectionRoute = json.opt("selectionRoute") as? Int,
                 )
             } catch (e: JSONException) {
                 null

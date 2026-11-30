@@ -1295,6 +1295,106 @@ test('автокэш: явная строка после начала blob-во�
   }
 });
 
+test('автокэш: активный blob и ID текущей строки не подтверждают трек при A → B → A', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const w = musicPage('https://m.vk.ru/audio', item(1) + item(2) + '<audio></audio>');
+  try {
+    const audio = w.document.querySelector('audio');
+    const a = w.document.querySelector('[data-id="2_1"]');
+    const b = w.document.querySelector('[data-id="2_2"]');
+    let position = 1;
+    Object.defineProperties(audio, {
+      paused: { value: false },
+      currentSrc: { value: 'blob:fixture' },
+      currentTime: { get: () => position }
+    });
+    const state = () => lastOf(w, 'state');
+    const select = async (row, id) => {
+      a.classList.toggle('audio_item_current', row === a);
+      b.classList.toggle('audio_item_current', row === b);
+      await Promise.resolve();
+      t.mock.timers.tick(250);
+      assert.equal(state().trackId, id);
+      assert.equal(state().playing, true);
+      assert.equal(state().audioUrl, '');
+      assert.equal(state().selectedMusicId, id, 'автокэш может получить выбранный ID без адреса');
+      assert.equal(state().selectionRoute, 1438736647, 'отпечаток маршрута /audio');
+      assert.equal(state().playingTrackId, '', 'текущая строка не устанавливает ID звучащего blob');
+    };
+    audio.dispatchEvent(new w.Event('play'));
+    audio.dispatchEvent(new w.Event('playing'));
+    await select(a, '2_1');
+    position = 4;
+    await select(b, '2_2');
+    assert.equal(state().position, 4);
+    await select(a, '2_1');
+    b.classList.add('audio_item_current');
+    await Promise.resolve();
+    t.mock.timers.tick(250);
+    assert.equal(state().selectedMusicId, '', 'конфликт текущих строк не даёт ID для автокэша');
+    b.classList.remove('audio_item_current');
+
+    a.classList.add('audio_item_playing');
+    await Promise.resolve();
+    t.mock.timers.tick(250);
+    assert.equal(state().playingTrackId, '2_1', 'явный маркер подтверждает ID с тем же blob');
+    assert.equal(state().audioTrackId, '');
+  } finally {
+    w.close();
+  }
+});
+
+for (const [kind, mark] of [
+  ['aria-current', row => row.setAttribute('aria-current', 'true')],
+  ['вставка текущей строки', row => row.classList.add('audio_item_current')]
+]) {
+  test('автокэш: смена текущей строки через ' + kind, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const w = musicPage('https://m.vk.ru/audio', item(1) + item(2) + '<audio></audio>');
+    try {
+      const a = w.document.querySelector('[data-id="2_1"]');
+      const b = w.document.querySelector('[data-id="2_2"]');
+      const audio = w.document.querySelector('audio');
+      if (kind === 'aria-current') {
+        a.classList.remove('audio_item');
+        b.classList.remove('audio_item');
+      }
+      Object.defineProperties(audio, { paused: { value: false }, currentSrc: { value: 'blob:fixture' } });
+      const checkId = async id => {
+        await Promise.resolve();
+        t.mock.timers.tick(250);
+        assert.equal(lastOf(w, 'state').selectedMusicId, id);
+        assert.equal(lastOf(w, 'state').playingTrackId, '');
+      };
+      mark(a);
+      audio.dispatchEvent(new w.Event('play'));
+      audio.dispatchEvent(new w.Event('playing'));
+      await checkId('2_1');
+
+      if (kind === 'aria-current') {
+        a.removeAttribute('aria-current');
+        mark(b);
+      } else {
+        a.remove();
+        b.remove();
+        mark(b);
+        w.document.body.append(b);
+      }
+      await checkId('2_2');
+      mark(a);
+      if (!a.isConnected) w.document.body.append(a);
+      await checkId('');
+      a.remove();
+      await checkId('2_2');
+      if (kind === 'aria-current') b.removeAttribute('aria-current');
+      else b.remove();
+      await checkId('');
+    } finally {
+      w.close();
+    }
+  });
+}
+
 test('автокэш: поток мутаций не задерживает появление и снятие ID', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const w = musicPage('https://m.vk.ru/audio', '<div id="other" data-audio-id="2_9"></div><audio></audio>');

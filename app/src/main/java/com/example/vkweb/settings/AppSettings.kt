@@ -148,7 +148,7 @@ class AppSettings(context: Context) {
      */
     val cacheMusic: Boolean get() = prefs.getBoolean(Keys.CACHE_MUSIC, false)
     /** «Моя музыка» целиком - в кэш сама, при входе в раздел (5.00.12: отдельно от [cacheMusic], по умолчанию выключено). */
-    val cacheMyMusic: Boolean get() = cacheMusic && prefs.getBoolean(Keys.CACHE_MY_MUSIC, false)
+    val cacheMyMusic: Boolean get() = prefs.getBoolean(Keys.CACHE_MY_MUSIC, false)
     /** Плановый интервал фонового обновления сессии, мс; 0 — выключено. */
     val sessionRefreshIntervalMs: Long
         get() = intOption(

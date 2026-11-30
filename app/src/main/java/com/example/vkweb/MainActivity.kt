@@ -1128,6 +1128,7 @@ class MainActivity : AppCompatActivity(),
 
     /** Сеть пропала: страницы, которые уже открывались, показываются из кэша WebView. */
     private fun onOffline() {
+        com.example.vkweb.media.MusicCacheWorker.recheckQueue()
         wasOffline = true
         webView.settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
         if (::overlays.isInitialized) overlays.forEach { it.onOffline() }

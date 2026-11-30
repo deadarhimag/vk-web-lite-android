@@ -309,6 +309,15 @@
     var position = media && isFinite(media.currentTime) ? Math.round(media.currentTime * 10) / 10 : 0;
     var duration = media && isFinite(media.duration) ? Math.round(media.duration * 10) / 10 : 0;
     var playingTrackId = confirmedPlayingTrack(media);
+    var selectedMusicId = !pageAudioBlocked && media && media.tagName === 'AUDIO' && isActive(media) &&
+      typeof MusicRows !== 'undefined' ? MusicRows.current(false) : '';
+    // Match Java String.hashCode for the route without sending the query in state.
+    var selectionRoute = null;
+    if (selectedMusicId) {
+      var route = location.pathname + location.search;
+      selectionRoute = 0;
+      for (var i = 0; i < route.length; i++) selectionRoute = (31 * selectionRoute + route.charCodeAt(i)) | 0;
+    }
     var sourceId = playingTrackId || nowFacts.id;
     var audioUrl = audioUrlOf(sourceId);
     var audioSource = audioUrl ? musicStreamDetails(sourceId, audioUrl) : null;
@@ -327,6 +336,8 @@
       // 4.46: какой трек играет и добавлен ли он к себе — кнопка «добавить» в плеере приложения (50_music.js).
       trackId: sourceId,
       playingTrackId: playingTrackId,
+      selectedMusicId: selectedMusicId,
+      selectionRoute: selectionRoute,
       playSelection: pagePlaySelection ? pagePlaySelection.token : '',
       playDispatched: !!(pagePlaySelection && pagePlaySelection.dispatched),
       trackAdded: nowFacts.added,

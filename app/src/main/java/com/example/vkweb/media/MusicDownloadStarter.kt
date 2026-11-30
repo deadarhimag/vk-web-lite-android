@@ -12,12 +12,15 @@ import com.example.vkweb.Background
 import com.example.vkweb.config.SafeUrls
 import com.example.vkweb.diag.AppLog
 import com.example.vkweb.diag.LogTag
+import com.example.vkweb.media.MusicCacheRequests.Outcome
+import com.example.vkweb.media.MusicCacheRequests.Request
+import com.example.vkweb.offline.NetworkMonitor
+import com.example.vkweb.settings.AppSettings
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -28,8 +31,7 @@ import java.util.concurrent.atomic.AtomicLong
  * Кэш музыки: трек скачивается, при необходимости перекодируется в mp3, получает ID3-теги и ложится в папку приложения
  * — `VkWebLite/Music` ([MusicCache], 4.99). Оттуда его играет приложение; папку можно открыть из приложения.
  *
- *  - [cache] без [CacheBatch] — прослушанный трек (настройка «Кэшировать музыку»), молча;
- *  - [cache] с [CacheBatch] — по просьбе человека: «Кэшировать трек» или весь список; итог сообщает сама просьба.
+ * Итог сохранения поступает наблюдателям общего задания, в том числе после обновления адреса.
  *
  * Источник — mp3 или HLS (сегменты скачиваются [HlsPlaylistDownloader]); всё, что не mp3, перекодируется FFmpeg
  * (только в 64-битном процессе: опубликованные библиотеки — arm64-v8a и x86_64).
@@ -40,38 +42,22 @@ import java.util.concurrent.atomic.AtomicLong
 class MusicDownloadStarter(context: Context) {
     private val app: Context = context.applicationContext
 
-    /**
-     * Трек — в кэш. [batch] — просьба человека (сообщит итог); null — прослушанный трек (тихо, не больше
-     * [MAX_CACHE_ATTEMPTS] неудач за запуск).
-     */
-    fun cache(download: MusicDownload, batch: CacheBatch? = null) {
+    internal fun cache(download: MusicDownload, request: Request) {
         val id = download.id
-        val manual = download.manualRequest ?: (batch != null)
-        val refreshing = REFRESHING[id]
-        if (download.refreshAttempt == 0 && refreshing != null) {
-            if (recoveryIsCurrent(refreshing.first, refreshing.second)) { batch?.onAlready(); return }
-            REFRESHING.remove(id, refreshing)
+        val generation = request.cache
+        val cancelGeneration = request.cancellation
+        if (id != request.id || !download.ok || SafeUrls.audio(download.url).isEmpty()) {
+            request.finish(Outcome.FAILED, countFailure = true)
+            return
         }
-        if (MusicCache.isCached(id)) { finishRecovery(download); batch?.onAlready(); return }
-        if (!download.ok || SafeUrls.audio(download.url).isEmpty()) { finishRecovery(download); batch?.onFailed(); return }
-        if (manual) FAILED.remove(id) else if ((FAILED[id] ?: 0) >= MAX_CACHE_ATTEMPTS) {
-            finishRecovery(download); batch?.onFailed(); return
-        }
-        val generation = download.cacheGeneration ?: MusicCache.currentGeneration()
-        val cancelGeneration = download.cancellationGeneration ?: CANCELLED.get()
-        val job = CacheJob(id, generation, cancelGeneration)
-        if (!CACHE_JOBS.add(job)) { batch?.onAlready(); return }
         val expiresAt = download.streamExpiresAt
         QUEUED.incrementAndGet()
         notifyProgress()
-        // Просьба человека — в фоне тоже: сервис держит процесс, пока очередь не опустеет.
-        if (manual) MAIN.post { MusicCacheService.ensureRunning(app) }
         CACHE.execute {
             val temp = TempFiles()
             var recovery: MusicDownload? = null
             try {
-                if (!recoveryIsCurrent(generation, cancelGeneration)) { batch?.onCancelled(); return@execute }
-                if (MusicCache.isCached(id)) { batch?.onAlready(); return@execute }
+                if (cacheStopper(app)(request)) return@execute
                 val now = System.currentTimeMillis()
                 if (!StreamLifetime.isFresh(expiresAt, now) || REJECTED.contains(id, download.url, download.streamObservedAt))
                     throw MusicRecovery.Expired()
@@ -79,37 +65,27 @@ class MusicDownloadStarter(context: Context) {
                     fetchMp3(download, temp)
                 }
                 if (!publishToCache(download, fetched, generation, cancelGeneration)) throw IllegalStateException("Could not publish MP3 to music cache")
-                FAILED.remove(id)
                 SAVED.incrementAndGet()
-                batch?.onSaved()
-                AppLog.i(LogTag.MEDIA, "трек сохранён в кэш", "номер" to id, "источник" to fetched.source, "просьба" to manual)
+                request.finish(Outcome.SAVED)
+                AppLog.i(LogTag.MEDIA, "трек сохранён в кэш", "номер" to id, "источник" to fetched.source, "просьба" to request.manualRequest)
             } catch (error: Throwable) {
                 if (error is VirtualMachineError) throw error
                 if (error is MusicRecovery.HttpFailure && MusicRecovery.shouldRefresh(error, 0))
                     REJECTED.record(id, download.url, System.currentTimeMillis())
                 if (error is ReadRetry.Cancelled || !recoveryIsCurrent(generation, cancelGeneration)) {
-                    batch?.onCancelled()
+                    request.finish(Outcome.CANCELLED)
                 } else if (MusicRecovery.shouldRefresh(error, download.refreshAttempt)) {
-                    val token = RECOVERY_SEQUENCE.incrementAndGet()
-                    recovery = download.copy(url = "", streamExpiresAt = 0, refreshAttempt = 1,
-                        cacheGeneration = generation, cancellationGeneration = cancelGeneration, manualRequest = manual,
-                        recoveryToken = token)
-                    REFRESHING[id] = Triple(generation, cancelGeneration, token)
+                    recovery = download.copy(url = "", streamExpiresAt = 0, refreshAttempt = 1)
                     AppLog.i(LogTag.MEDIA, "кэш: автоматически обновляем адрес трека", "номер" to id,
                         "HTTP" to (error as? MusicRecovery.HttpFailure)?.status)
                 } else {
-                    val attempts = (FAILED[id] ?: 0) + 1
-                    FAILED[id] = attempts
                     if (error is Mp3Unavailable) MP3_UNAVAILABLE.set(true)
-                    finishRecovery(download)
-                    batch?.onFailed()
-                    AppLog.w(LogTag.MEDIA, "трек не сохранён в кэш", "номер" to id, "попытка" to attempts,
+                    request.finish(Outcome.FAILED, countFailure = true)
+                    AppLog.w(LogTag.MEDIA, "трек не сохранён в кэш", "номер" to id,
                         "ошибка" to error.javaClass.simpleName, "причина" to (error as? DashAudioPlan.Failure)?.reason)
                 }
             } finally {
                 temp.deleteAll()
-                if (download.refreshAttempt > 0) finishRecovery(download)
-                CACHE_JOBS.remove(job)
                 fun release() {
                     if (QUEUED.decrementAndGet() == 0 && MusicCacheWorker.pending == 0) SAVED.set(0)
                     notifyProgress()
@@ -117,11 +93,9 @@ class MusicDownloadStarter(context: Context) {
                 val retry = recovery
                 if (retry == null) release() else MAIN.post {
                     try {
-                        if (recoveryIsCurrent(generation, cancelGeneration)) MusicCacheWorker.recover(app, retry, batch)
-                        else { finishRecovery(retry); batch?.onCancelled() }
+                        MusicCacheWorker.recover(app, retry, request)
                     } catch (error: Exception) {
-                        finishRecovery(retry, failed = true)
-                        batch?.onFailed()
+                        request.finish(Outcome.FAILED, countFailure = true)
                         AppLog.w(LogTag.MEDIA, "кэш: обновление адреса не запущено", "ошибка" to error.javaClass.simpleName)
                     } finally { release() }
                 }
@@ -300,18 +274,11 @@ class MusicDownloadStarter(context: Context) {
         private const val MAX_COVER_BYTES = 4 * 1024 * 1024
         private const val MAX_COVER_SIDE = 512
         private const val CONVERSION_TIMEOUT_MS = 10 * 60 * 1000L
-        /** Столько неудач на прослушанный трек за запуск — дальше он сам не качается (по просьбе — всегда). */
-        private const val MAX_CACHE_ATTEMPTS = 2
         private const val TEMP_PREFIX = "vk-music-"
 
         private val MAIN = Handler(Looper.getMainLooper())
         /** Кэш — по одному треку, с низким приоритетом. */
         private val CACHE = Background.serial("music-cache", Thread.MIN_PRIORITY)
-        private data class CacheJob(val id: String, val cache: Long, val cancellation: Long)
-        private val CACHE_JOBS: MutableSet<CacheJob> = ConcurrentHashMap.newKeySet()
-        private val FAILED = ConcurrentHashMap<String, Int>()
-        private val REFRESHING = ConcurrentHashMap<String, Triple<Long, Long, Long>>()
-        private val RECOVERY_SEQUENCE = AtomicLong()
         private val REJECTED = MusicRecovery.RejectedSources()
         private val NETWORK_COOLDOWN = RetryAfterGate()
         private val CANCELLED = AtomicLong()
@@ -362,11 +329,24 @@ class MusicDownloadStarter(context: Context) {
         )
         fun cancellationGeneration(): Long = CANCELLED.get()
 
-        fun finishRecovery(download: MusicDownload, failed: Boolean = false) {
-            val cache = download.cacheGeneration ?: return
-            val cancellation = download.cancellationGeneration ?: return
-            if (REFRESHING.remove(download.id, Triple(cache, cancellation, download.recoveryToken)) && failed) {
-                FAILED.merge(download.id, 1) { previous, increment -> previous + increment }
+        /** Сеть и настройки читаются один раз на проход очереди. */
+        internal fun cacheStopper(context: Context): (Request) -> Boolean {
+            val settings = AppSettings(context)
+            val selection = settings.cacheMusic
+            val myMusic = settings.cacheMyMusic
+            val online = NetworkMonitor.isOnline(context)
+            return { request ->
+                when {
+                    !recoveryIsCurrent(request.cache, request.cancellation) -> {
+                        request.finish(Outcome.CANCELLED)
+                        true
+                    }
+                    MusicCache.isCached(request.id) -> {
+                        request.finish(Outcome.ALREADY)
+                        true
+                    }
+                    else -> request.stopIfIneligible(selection, myMusic, online)
+                }
             }
         }
 

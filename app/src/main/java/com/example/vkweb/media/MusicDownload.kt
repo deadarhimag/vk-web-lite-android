@@ -20,10 +20,6 @@ data class MusicDownload(
     val pageUrl: String = MusicRecovery.DEFAULT_PAGE,
     val streamExpiresAt: Long = 0L,
     val refreshAttempt: Int = 0,
-    val cacheGeneration: Long? = null,
-    val cancellationGeneration: Long? = null,
-    val manualRequest: Boolean? = null,
-    val recoveryToken: Long = 0L,
     val streamObservedAt: Long = 0L,
 ) {
     companion object {

@@ -94,7 +94,7 @@ test('the same track ID from a record and confirmed blob playback resolves the s
   }
 
   const automatic = page();
-  automatic.c.MusicRows = { playing: () => B };
+  automatic.c.MusicRows = { playing: () => B, current: () => B };
   automatic.c.document = { title: '' };
   automatic.c.navigator.mediaSession.metadata = null;
   automatic.media.currentSrc = 'blob:fixture';

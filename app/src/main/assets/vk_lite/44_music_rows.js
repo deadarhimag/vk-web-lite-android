@@ -68,10 +68,10 @@
       return found;
     }
     var playingSelector = '.audio_item.audio_item_playing,[data-audio-id][data-state="playing"],[data-full-id][data-state="playing"]';
-    function current() {
-      return currentId('.audio_item[class*="playing"],.audio_item[class*="_current"],.audio_item[class*="--current"],' +
-        '[data-audio][aria-current="true"],[data-audio-id][aria-current="true"],[data-audio][aria-selected="true"],' +
-        playingSelector);
+    var currentSelector = '.audio_item[class*="playing"],.audio_item[class*="_current"],.audio_item[class*="--current"],' +
+      '[data-audio][aria-current="true"],[data-audio-id][aria-current="true"],' + playingSelector;
+    function current(includeSelection) {
+      return currentId(includeSelection === false ? currentSelector : currentSelector + ',[data-audio][aria-selected="true"]');
     }
     function currentId(selector) {
       var candidates = nodes(document, selector);
@@ -84,6 +84,6 @@
       }
       return id;
     }
-    return { find: find, rows: rows, identity: identity, current: current, playingSelector: playingSelector,
+    return { find: find, rows: rows, identity: identity, current: current, currentSelector: currentSelector,
       playing: function () { return currentId(playingSelector); }, last: function () { return last; } };
   })();

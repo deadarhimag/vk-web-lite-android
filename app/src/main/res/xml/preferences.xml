@@ -380,7 +380,6 @@
 
             <SwitchPreferenceCompat
                 app:defaultValue="false"
-                app:dependency="cache_music"
                 app:iconSpaceReserved="false"
                 app:key="cache_my_music"
                 app:summary="@string/pref_cache_my_music_summary"

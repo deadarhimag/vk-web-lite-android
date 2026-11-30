@@ -1165,16 +1165,20 @@
 
   if (typeof MutationObserver === 'function') {
     new MutationObserver(function (mutations) {
-      if (actuallyPlaying && mutations.some(function (event) {
+      if ((actuallyPlaying || current && current.tagName === 'AUDIO' && isActive(current)) && mutations.some(function (event) {
         if (event.type === 'attributes') {
-          return event.target.matches('.audio_item,[data-audio-id],[data-full-id],[data-state="playing"]') ||
+          if (event.attributeName === 'aria-current')
+            return event.target.matches('[data-audio],[data-audio-id]');
+          return event.target.matches(MusicRows.currentSelector) ||
+            event.target.matches('.audio_item,[data-audio-id],[data-full-id],[data-state="playing"]') ||
+            (event.attributeName === 'data-audio' || event.attributeName === 'data-audio-id') && !!event.oldValue ||
             event.attributeName === 'data-state' && event.oldValue === 'playing' ||
-            event.attributeName === 'class' && /(?:^|\s)audio_item_playing(?:\s|$)/.test(event.oldValue || '');
+            event.attributeName === 'class' && /(?:^|\s)audio_item(?:_playing)?(?:\s|$)/.test(event.oldValue || '');
         }
-        // VK can insert or replace a row with its playback marker already set.
+        // VK может вставить или удалить поддерево с уже отмеченной текущей строкой.
         return [event.addedNodes, event.removedNodes].some(function (nodes) {
           return Array.prototype.some.call(nodes, function (node) {
-            return node.nodeType === 1 && (node.matches(MusicRows.playingSelector) || node.querySelector(MusicRows.playingSelector));
+            return node.nodeType === 1 && (node.matches(MusicRows.currentSelector) || node.querySelector(MusicRows.currentSelector));
           });
         });
       })) scheduleReport();
@@ -1197,7 +1201,7 @@
         }
       }
     }).observe(document, { childList: true, subtree: true, attributes: true, attributeOldValue: true,
-      attributeFilter: ['class', 'data-state', 'data-audio', 'data-audio-id', 'data-full-id', 'data-id', 'data-testid'] });
+      attributeFilter: ['class', 'aria-current', 'data-state', 'data-audio', 'data-audio-id', 'data-full-id', 'data-id', 'data-testid'] });
   }
 
   function loadMoreTracks() {

@@ -64,7 +64,7 @@ data class MusicPayload(
         /** Тип сообщения страницы (поле type). */
         const val TYPE = "music"
         const val MY_TRACKS_KEY = "/audio"
-        private const val MAX_TRACKS = 5000
+        internal const val MAX_TRACKS = 5000
         private const val MAX_TEXT = 300
 
         fun fromJson(json: JSONObject): MusicPayload {

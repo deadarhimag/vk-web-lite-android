@@ -93,13 +93,20 @@ class NetworkMonitor(
         }
     }
 
-    val isOnline: Boolean
-        get() {
+    val isOnline: Boolean get() = isOnline(connectivity)
+
+    companion object {
+        private const val DUPLICATE_WINDOW_MS = 2_000L
+
+        fun isOnline(context: Context): Boolean = isOnline(context.getSystemService(ConnectivityManager::class.java))
+
+        private fun isOnline(connectivity: ConnectivityManager?): Boolean {
             val network = connectivity?.activeNetwork ?: return false
             val caps = connectivity.getNetworkCapabilities(network) ?: return false
             return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         }
+    }
 
     fun start() {
         if (registered || connectivity == null) return
@@ -118,7 +125,4 @@ class NetworkMonitor(
         registered = false
     }
 
-    private companion object {
-        const val DUPLICATE_WINDOW_MS = 2_000L
-    }
 }
