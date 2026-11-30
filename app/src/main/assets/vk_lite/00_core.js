@@ -154,8 +154,11 @@
       el.pause();
       return;
     }
-    if (event.type === 'playing') actuallyPlaying = el;
-    else if (actuallyPlaying === el && /^(pause|ended|loadstart|emptied|waiting)$/.test(event.type)) actuallyPlaying = null;
+    if (event.type === 'playing') {
+      if (CONFIG.cacheWorker && el.tagName === 'AUDIO' && actuallyPlaying !== el)
+        Diag.event('debug', 'кэш музыки: скрытый аудиоэлемент начал воспроизведение');
+      actuallyPlaying = el;
+    } else if (actuallyPlaying === el && /^(pause|ended|loadstart|emptied|waiting)$/.test(event.type)) actuallyPlaying = null;
     if (event.type === 'play' || event.type === 'playing') {
       current = el;
       endedSeen = false;
@@ -251,8 +254,11 @@
   var lastSent = '';
 
   function scheduleReport() {
-    clearTimeout(reportTimer);
-    reportTimer = setTimeout(report, REPORT_DELAY_MS);
+    if (reportTimer) return;
+    reportTimer = setTimeout(function () {
+      reportTimer = 0;
+      report();
+    }, REPORT_DELAY_MS);
   }
 
   function artworkOf(meta) {

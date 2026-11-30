@@ -1255,6 +1255,86 @@ test('трафик: сводку забирает приложение из об
   assert.strictEqual(w.eval("(function(){var t=window.__vkNetTap.trafficMessage();return t?'есть':''})()"), '', 'после выдачи период новый — пусто');
 });
 
+test('автокэш: явная строка после начала blob-воспроизведения обновляет ID без команды Play', async () => {
+  const w = musicPage('https://m.vk.ru/audio', item(1) + '<audio></audio>');
+  try {
+    const audio = w.document.querySelector('audio');
+    Object.defineProperty(audio, 'paused', { value: false });
+    Object.defineProperty(audio, 'currentSrc', { value: 'blob:fixture' });
+    audio.dispatchEvent(new w.Event('play'));
+    audio.dispatchEvent(new w.Event('playing'));
+    await wait(320);
+    assert.equal(lastOf(w, 'state').playing, true);
+    assert.equal(lastOf(w, 'state').playingTrackId, '');
+
+    w.document.body.insertAdjacentHTML('beforeend', '<div><div data-state="playing" data-audio-id="2_1"></div></div>');
+    await wait(320);
+    const state = lastOf(w, 'state');
+    assert.equal(state.playingTrackId, '2_1');
+    assert.equal(state.trackId, '2_1');
+    assert.equal(state.audioTrackId, '');
+    assert.equal(state.audioUrl, '');
+
+    const marker = w.document.querySelector('[data-state="playing"]');
+    marker.setAttribute('data-audio-id', '2_2');
+    await wait(320);
+    assert.equal(lastOf(w, 'state').playingTrackId, '2_2');
+    marker.removeAttribute('data-state');
+    marker.removeAttribute('data-audio-id');
+    await wait(320);
+    assert.equal(lastOf(w, 'state').playingTrackId, '');
+    marker.setAttribute('data-state', 'playing');
+    marker.setAttribute('data-audio-id', '2_2');
+    await wait(320);
+    assert.equal(lastOf(w, 'state').playingTrackId, '2_2');
+    marker.parentNode.remove();
+    await wait(320);
+    assert.equal(lastOf(w, 'state').playingTrackId, '');
+  } finally {
+    w.close();
+  }
+});
+
+test('автокэш: поток мутаций не задерживает появление и снятие ID', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const w = musicPage('https://m.vk.ru/audio', '<div id="other" data-audio-id="2_9"></div><audio></audio>');
+  try {
+    const audio = w.document.querySelector('audio');
+    const other = w.document.querySelector('#other');
+    Object.defineProperty(audio, 'paused', { value: false });
+    Object.defineProperty(audio, 'currentSrc', { value: 'blob:fixture' });
+    audio.dispatchEvent(new w.Event('play'));
+    audio.dispatchEvent(new w.Event('playing'));
+    t.mock.timers.tick(250);
+    assert.equal(lastOf(w, 'state').playingTrackId, '');
+
+    const marker = w.document.createElement('div');
+    marker.setAttribute('data-audio-id', '2_1');
+    marker.setAttribute('data-state', 'playing');
+    w.document.body.append(marker);
+    await Promise.resolve();
+    for (let i = 0; i < 3; i++) {
+      t.mock.timers.tick(100);
+      other.setAttribute('data-audio-id', '2_' + (10 + i));
+      marker.className = 'appearance-' + i;
+      await Promise.resolve();
+    }
+    assert.equal(lastOf(w, 'state').playingTrackId, '2_1');
+
+    marker.removeAttribute('data-state');
+    marker.removeAttribute('data-audio-id');
+    await Promise.resolve();
+    for (let i = 0; i < 8; i++) {
+      t.mock.timers.tick(100);
+      other.setAttribute('data-audio-id', '2_' + (20 + i));
+      await Promise.resolve();
+    }
+    assert.deepEqual(w.sent.map(JSON.parse).filter(s => s.type === 'state').map(s => s.playingTrackId), ['', '2_1', '']);
+  } finally {
+    w.close();
+  }
+});
+
 test('музыка: фактическое состояние, ID и исполнение выбора передаются отдельно', async () => {
   const w = musicPage('https://m.vk.ru/audio?act=block&block=MINE', item(1) + item(2) + '<audio></audio>');
   try {

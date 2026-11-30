@@ -353,6 +353,8 @@ object VoicePlayer {
     }
 
     private fun onFocusChange(change: Int) {
+        if (music) AppLog.d(LogTag.MEDIA, "музыка: системный аудиофокус", "код" to change,
+            "играет" to state.playing, "подготовка" to state.loading)
         if (state.loading) {
             when (change) {
                 AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> focusLossWhileStarting = change

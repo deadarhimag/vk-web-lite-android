@@ -46,6 +46,16 @@ async function test(name, run) { await run(); passed++; console.log('PASS', name
     assert.equal(r.page, '/audio'); assert(!JSON.stringify(r).includes('PRIVATE_'));
     assert(JSON.stringify(r).length <= 18000);
   });
+  await test('ownership diagnostics keep only a boolean and never serialize the token', () => {
+    const p = page();
+    p.diag.capture('unset');
+    p.c.pageAudioBlocked = false;
+    p.diag.capture('released');
+    p.c.pageAudioBlocked = 'synthetic-owner-token';
+    p.diag.capture('blocked');
+    assert.deepEqual(p.records.map(r => r.pageAudioBlocked), [false, false, true]);
+    assert(!JSON.stringify(p.records).includes(p.c.pageAudioBlocked));
+  });
   await test('rejected play keeps promise identity and records only error name', async () => {
     const p = page(); const rejected = Promise.reject(Object.assign(Error('PRIVATE_TOKEN'), { name: 'NotAllowedError' }));
     p.promise(rejected); const actual = p.media.play(); assert.equal(actual, rejected);

@@ -38,8 +38,10 @@ for (const hidden of [false, true]) for (const mode of ['absent', 'off', 'on']) 
 {
   let observed = '', marked = '', reports = 0;
   const bound = new Map();
+  const logged = [];
   const src = read('00_core.js');
   const c = {
+    CONFIG: { cacheWorker: false }, Diag: { event: (...args) => logged.push(args) },
     observedTrackId: () => observed, MusicRows: { playing: () => marked },
     scheduleReport: () => reports++, musicTrackEnded() {},
     audioUrlOf: id => bound.get(id) || ''
@@ -55,6 +57,7 @@ for (const hidden of [false, true]) for (const mode of ['absent', 'off', 'on']) 
   assert.equal(c.confirmedPlayingTrack(media), '', 'request is not playing');
   event('playing');
   assert.equal(c.confirmedPlayingTrack(media), '1_2', 'playing marker permits lookup with no URL');
+  assert.equal(logged.length, 0, 'main player emits no worker event');
   marked = '';
   assert.equal(c.confirmedPlayingTrack(media), '', 'generic selection is insufficient');
   observed = '1_7';
@@ -82,5 +85,17 @@ for (const hidden of [false, true]) for (const mode of ['absent', 'off', 'on']) 
   assert(reports > 0);
   passed++;
   console.log('PASS active signal and URL ownership are independent of selection and timer progress');
+  c.CONFIG.cacheWorker = true;
+  c.pageAudioBlocked = false;
+  media.paused = false;
+  event('pause');
+  event('play');
+  assert.equal(logged.length, 0, 'worker request alone is not a confirmed start');
+  event('playing');
+  event('playing');
+  assert.deepEqual(logged, [['debug', 'кэш музыки: скрытый аудиоэлемент начал воспроизведение']]);
+  assert.equal(media.paused, false);
+  passed++;
+  console.log('PASS worker diagnostics distinguish the start of audio from the play request');
 }
 console.log('PASS ' + passed + ' combined media hook checks');

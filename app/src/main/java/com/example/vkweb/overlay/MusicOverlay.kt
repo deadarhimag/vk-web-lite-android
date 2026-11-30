@@ -641,6 +641,13 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
     // ------------------------------------------------------------ кэш того, что играет (4.95, 4.99.3)
 
     private val listeningCache = MusicListeningCache()
+    private var listeningStatus = ""
+
+    private fun logListeningStatus(status: String) {
+        if (listeningStatus == status) return
+        listeningStatus = status
+        logDebug("допуск автокэша прослушивания", "состояние" to status)
+    }
 
     fun refreshCacheSettings() {
         val enabled = host.settings.cacheMyMusic
@@ -654,21 +661,41 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
     }
 
     private fun cachePlayingTrack() {
-        if (pageSelection.waiting || ownPlayback == null && ChatMusic.isActive) return
+        if (pageSelection.waiting || ownPlayback == null && ChatMusic.isActive) {
+            logListeningStatus(if (host.settings.cacheMusic) "ожидание владельца" else "выключен")
+            return
+        }
         val native = if (ownPlayback != null) ChatMusic.snapshot() else null
         val id = if (native == null) pageState.playingTrackId else native.track?.id.orEmpty()
         val playing = if (native == null) pageState.playing else native.state.playing
         val track = panel.trackForId(id)
-        val page = track?.let { pageUrlFor(it) ?: MusicCacheWorker.MY_PAGE }
-        val direct = track?.takeIf { native == null && pageState.audioUrl.isNotEmpty() }?.let {
-            MusicDownload.of(it, pageState.audioUrl, page ?: MusicRecovery.DEFAULT_PAGE,
+        val enabled = host.settings.cacheMusic
+        val online = host.isOnline
+        val cached = online && track != null && MusicCache.isCached(id)
+        val eligible = online && track != null && !cached
+        val cancellation = MusicDownloadStarter.cancellationGeneration()
+        if (!listeningCache.begin(id, enabled, playing, eligible, cancellation) || track == null) {
+            logListeningStatus(when {
+                !enabled -> "выключен"
+                !playing -> "воспроизведение неактивно"
+                id.isEmpty() -> "ID воспроизведения не подтверждён"
+                track == null -> "нет записи трека"
+                !online -> "нет сети"
+                cached -> "файл уже в кэше"
+                else -> "очередь или лимит эпизода"
+            })
+            return
+        }
+        val page = pageUrlFor(track) ?: MusicCacheWorker.MY_PAGE
+        val direct = track.takeIf { native == null && pageState.audioUrl.isNotEmpty() }?.let {
+            MusicDownload.of(it, pageState.audioUrl, page,
                 pageState.audioExpiresAt, pageState.audioObservedAt)
         }
-        val eligible = host.isOnline && track != null && !MusicCache.isCached(id)
-        val cancellation = MusicDownloadStarter.cancellationGeneration()
-        if (!listeningCache.begin(id, host.settings.cacheMusic, playing, eligible, cancellation) || track == null) return
+        listeningStatus = "поставлен"
         logInfo("автокэш прослушивания", "готовый источник" to (direct != null || track.currentStreamUrl().isNotEmpty()))
         enqueue(listOf(track), page, CacheBatch(1) { result ->
+            logDebug("результат автокэша прослушивания", "сохранено" to result.saved, "уже в кэше" to result.already,
+                "отменено" to result.cancelled, "ошибок" to result.failed)
             if (listeningCache.finish(result.cancelled > 0, MusicDownloadStarter.cancellationGeneration(), result.failed > 0))
                 cachePlayingTrack()
         }, observed = direct, listening = true)

@@ -129,6 +129,7 @@ class PageBridge(
     // ------------------------------------------------------------ команды странице
 
     fun send(command: PlayerCommand) {
+        if (command == PlayerCommand.PAUSE) AppLog.d(LogTag.MEDIA, "запрос паузы проигрывателю страницы")
         // Звук трека идёт с серверов видео (4.88): после команды плеера его файлам можно грузиться и под своим экраном.
         PageMedia.noteAudioCommand()
         call("command", command.js)

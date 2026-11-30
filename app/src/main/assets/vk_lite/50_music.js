@@ -1166,7 +1166,17 @@
   if (typeof MutationObserver === 'function') {
     new MutationObserver(function (mutations) {
       if (actuallyPlaying && mutations.some(function (event) {
-        return event.type === 'attributes' && event.target.matches('.audio_item,[data-audio-id],[data-full-id]');
+        if (event.type === 'attributes') {
+          return event.target.matches('.audio_item,[data-audio-id],[data-full-id],[data-state="playing"]') ||
+            event.attributeName === 'data-state' && event.oldValue === 'playing' ||
+            event.attributeName === 'class' && /(?:^|\s)audio_item_playing(?:\s|$)/.test(event.oldValue || '');
+        }
+        // VK can insert or replace a row with its playback marker already set.
+        return [event.addedNodes, event.removedNodes].some(function (nodes) {
+          return Array.prototype.some.call(nodes, function (node) {
+            return node.nodeType === 1 && (node.matches(MusicRows.playingSelector) || node.querySelector(MusicRows.playingSelector));
+          });
+        });
       })) scheduleReport();
       if (!mutations.some(function (event) { return event.addedNodes.length; }) || !isMusicPage()) return;
       // Список, в который добавились треки, разбираем один раз на пачку, а не на каждый трек: при догрузке 50 строк в
@@ -1186,7 +1196,8 @@
           onPlaylistNode(n);
         }
       }
-    }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'data-state'] });
+    }).observe(document, { childList: true, subtree: true, attributes: true, attributeOldValue: true,
+      attributeFilter: ['class', 'data-state', 'data-audio', 'data-audio-id', 'data-full-id', 'data-id', 'data-testid'] });
   }
 
   function loadMoreTracks() {
@@ -1606,8 +1617,11 @@
       waitForResolveList(job);
       return;
     }
-    if (row) playElement(row, id);
-    else if (!cacheWorker || !isMyAudiosPage()) music('play', id, job.previousFrom);
+    if (row || !cacheWorker || !isMyAudiosPage()) {
+      if (cacheWorker) Diag.event('debug', 'кэш музыки: запрос служебного воспроизведения');
+      if (row) playElement(row, id);
+      else music('play', id, job.previousFrom);
+    }
     job.playGeneration = playbackGeneration;
     setTimeout(function () { pollResolve(job, id); }, RESOLVE_STEP_MS);
   }

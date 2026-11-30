@@ -32,7 +32,7 @@ function page() {
     currentMedia: () => media, currentTrackId: () => selected, observedTrackId: () => selected,
     isPlaylistPage: () => false, isSearchPage: () => false, trackElement: id => ({ id }),
     music: () => true, playElement: () => { c.playbackGeneration++; }, report() {}, cancelPagePlayback() {},
-    postToApp: msg => out.push(msg), traceMusic() {}, Diag: { warn() {}, debug() {} },
+    postToApp: msg => out.push(msg), traceMusic() {}, Diag: { warn() {}, debug() {}, event() {} },
     MusicDiagnostics: { begin() {}, capture() {}, network() {}, response() {} },
     NetTap: { requestStamp: () => ({ order: ++order, at, route: c.musicPageGeneration() }), onHost: u => typeof u === 'string' && u.startsWith('https://cs1.vkuseraudio.ru/'),
       onRequest: fn => { onRequest = fn; }, listen: spec => { listener = spec; }, onResponse() {} },
@@ -73,6 +73,36 @@ test('automatic cache never exports the previous element source under the new tr
   p.c.report();
   assert.equal(p.out[0].trackId, B);
   assert.equal(p.out[0].audioUrl, '');
+});
+
+test('the same track ID from a record and confirmed blob playback resolves the same bound source', () => {
+  function resolveFrom(id, p) {
+    p.c.musicTracks[B] = { title: 'Track B', artist: 'Artist B', key: 'fixtureKey' };
+    p.resolve(id);
+    const lookup = p.requests[0];
+    assert.equal(lookup.method, 'audio.getById');
+    assert.equal(lookup.params.audios, B + '_fixtureKey');
+    lookup.callback(null, [p.audio(A, sourceA), p.audio(B, sourceB)]);
+    p.advance(180);
+    const reply = p.out.find(message => message.type === 'musicStreams');
+    assert.equal(reply.items.length, 1);
+    const candidate = reply.items[0];
+    assert.equal(candidate.id, B);
+    assert.equal(candidate.sourceId, B);
+    assert.equal(candidate.url, sourceB);
+    return { ...candidate };
+  }
+
+  const automatic = page();
+  automatic.c.MusicRows = { playing: () => B };
+  automatic.c.document = { title: '' };
+  automatic.c.navigator.mediaSession.metadata = null;
+  automatic.media.currentSrc = 'blob:fixture';
+  automatic.c.report();
+  const state = automatic.out[0];
+  assert.equal(state.playingTrackId, B);
+  assert.equal(state.audioUrl, '');
+  assert.deepEqual(resolveFrom(state.playingTrackId, automatic), resolveFrom(B, page()));
 });
 
 test('the three download entry points reject the previous element source', () => {

@@ -84,5 +84,6 @@
       }
       return id;
     }
-    return { find: find, rows: rows, identity: identity, current: current, playing: function () { return currentId(playingSelector); }, last: function () { return last; } };
+    return { find: find, rows: rows, identity: identity, current: current, playingSelector: playingSelector,
+      playing: function () { return currentId(playingSelector); }, last: function () { return last; } };
   })();

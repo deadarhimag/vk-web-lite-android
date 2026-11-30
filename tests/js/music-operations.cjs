@@ -9,7 +9,7 @@ const verify = source.slice(source.indexOf('  function verifyPlay('), source.ind
 const cancelPlayback = source.slice(source.indexOf('  function cancelPagePlayback('), source.indexOf('  function playElement('));
 function page(navigate = false) {
   let now = 100000, serial = 0, requestOrder = 0;
-  const timers = new Map(), posted = [], clicks = [], events = new Set();
+  const timers = new Map(), posted = [], clicks = [], events = new Set(), logs = [];
   const media = { paused: true, muted: true, currentTime: 0, currentSrc: 'blob:source', pause() { this.paused = true; } };
   const c = { playbackGeneration: 0, streamById: {}, streamIds: [], lastHlsLoad: null, pendingMusicDownload: null,
     cacheWorker: true, RESOLVE_WAIT_MS: 15000, Date: { now: () => now },
@@ -42,6 +42,7 @@ function page(navigate = false) {
     },
     music: () => c.goToMyBlock(),
     MusicDiagnostics: { begin() {}, capture() {} }, traceMusic() {}, postToApp: value => posted.push(value),
+    Diag: { event: (...args) => logs.push(args) },
     NetTap: { onHost: () => true, requestStamp: () => ({ order: 1 }) }, document: { addEventListener: (name, fn) => events.add(name), removeEventListener: name => events.delete(name) },
     mediaBrief: () => '', retryClickIfSilent: () => { c.retries++; }, retries: 0 };
   Object.assign(c, { PENDING_PLAY_KEY: 'fixture', pendingTimer: 0, continueTimer: 0, pending: '', pagePlaySelection: null,
@@ -57,10 +58,37 @@ function page(navigate = false) {
     }
     now = target;
   }
-  return { c, posted, clicks, events, advance, resolve: (operation, force = []) => c.resolveByPlaying('1_2', JSON.stringify({ operation, force })) };
+  return { c, posted, clicks, events, logs, media, advance,
+    resolve: (operation, force = []) => c.resolveByPlaying('1_2', JSON.stringify({ operation, force })) };
 }
 let passed = 0;
 function test(name, fn) { fn(); passed++; console.log('PASS', name); }
+test('serving a confirmed URL needs no play and hidden fallback cleanup pauses only its own media', () => {
+  const main = page();
+  main.c.cacheWorker = false;
+  main.media.paused = false;
+  main.media.muted = false;
+  main.media.currentTime = 31;
+  const known = page();
+  known.c.streamById['1_2'] = 'verified-address';
+  known.resolve('known');
+  known.advance(300);
+  assert.equal(known.posted[0].items[0].sourceId, '1_2');
+  assert.deepEqual(known.clicks, []);
+  assert.deepEqual(known.logs, []);
+
+  const hidden = page();
+  hidden.resolve('fallback');
+  assert.deepEqual(hidden.clicks, ['1_2']);
+  assert.deepEqual(hidden.logs, [['debug', 'кэш музыки: запрос служебного воспроизведения']]);
+  hidden.media.paused = false;
+  hidden.c.stopResolveByPlaying();
+  assert.equal(hidden.media.paused, true);
+  assert.equal(main.media.paused, false);
+  assert.equal(main.media.muted, false);
+  assert.equal(main.media.currentTime, 31);
+  assert.deepEqual(main.clicks, []);
+});
 test('old polling callback cannot resolve a new request for the same track', () => {
   const p = page(); p.resolve('old'); p.advance(80); p.c.stopResolveByPlaying(); p.resolve('new');
   p.c.streamById['1_2'] = 'https://cs1.vkuseraudio.ru/new'; p.advance(300);
