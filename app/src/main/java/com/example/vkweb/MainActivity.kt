@@ -404,7 +404,10 @@ class MainActivity : AppCompatActivity(),
         network.stop()
         handler.removeCallbacksAndMessages(null)
         PlaybackHub.detach(this)
-        if (::music.isInitialized) music.cancelPageSelection(notifyPage = false)
+        if (::music.isInitialized) {
+            music.releaseCacheSettings()
+            music.cancelPageSelection(notifyPage = false)
+        }
         fileChooser.cancel()
         clips.release()
         if (CommentsHub.request === commentsRequest) CommentsHub.request = null

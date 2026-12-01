@@ -1,8 +1,10 @@
 package com.example.vkweb.overlay
 
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.SystemClock
 import android.view.View
+import androidx.preference.PreferenceManager
 import com.example.vkweb.R
 import com.example.vkweb.config.Tab
 import com.example.vkweb.media.CacheBatch
@@ -28,6 +30,7 @@ import com.example.vkweb.media.MusicTrack
 import com.example.vkweb.media.PlaylistEntry
 import com.example.vkweb.media.PlaylistsPayload
 import com.example.vkweb.media.PlaybackHub
+import com.example.vkweb.settings.AppSettings
 import com.example.vkweb.ui.MusicPanel
 import com.example.vkweb.ui.PlayerSheet
 import com.example.vkweb.web.PageBridge
@@ -263,14 +266,31 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
     }
 
     private val autoMySubmitted = HashSet<String>()
-    private var batchCacheEnabled = host.settings.cacheMyMusic
-    private var autoMyCancellation = 0L
+    // null — режим выключен. Stop меняет поколение очереди, но не это значение.
+    private var autoMyCancellation = MusicDownloadStarter.cancellationGeneration().takeIf { host.settings.cacheMyMusic }
+
+    private val cachePreferences = PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
+    private val autoMyPreferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        // Оба переключения могут произойти, пока главное окно закрыто настройками.
+        if (key == AppSettings.Keys.CACHE_MY_MUSIC && !host.settings.cacheMyMusic) autoMyCancellation = null
+    }.also(cachePreferences::registerOnSharedPreferenceChangeListener)
+
+    fun releaseCacheSettings() {
+        cachePreferences.unregisterOnSharedPreferenceChangeListener(autoMyPreferenceListener)
+    }
 
     /** Порции «Моей музыки» добавляют новые записи. Повтор снимка списка не повторяет завершённое задание. */
     private fun autoCacheMy(tracks: List<MusicTrack>) {
-        if (!host.settings.cacheMyMusic || !host.isOnline ||
-            autoMyCancellation != MusicDownloadStarter.cancellationGeneration()
-        ) return
+        if (tracks.isEmpty() || !host.settings.cacheMyMusic) return
+        val reason = when {
+            autoMyCancellation != MusicDownloadStarter.cancellationGeneration() -> "нет допуска для поколения"
+            !host.isOnline -> "нет сети"
+            else -> null
+        }
+        if (reason != null) {
+            logDebug("«Моя музыка» в кэш: пропуск", "причина" to reason)
+            return
+        }
         val generation = MusicCache.currentGeneration()
         val fresh = tracks.filter { !MusicCache.isCached(it.id) && autoMySubmitted.add(it.id) }
         if (fresh.isEmpty()) return
@@ -665,14 +685,10 @@ class MusicOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.m
     fun refreshCacheSettings() {
         MusicCacheWorker.recheckQueue()
         val enabled = host.settings.cacheMyMusic
-        if (enabled != batchCacheEnabled) {
-            batchCacheEnabled = enabled
-            autoMySubmitted.clear()
-            if (enabled) {
-                autoMyCancellation = MusicDownloadStarter.cancellationGeneration()
-                autoCacheMy(panel.listFor(MusicPanel.FROM_MY))
-            }
-        }
+        if (enabled == (autoMyCancellation != null)) return
+        autoMySubmitted.clear()
+        autoMyCancellation = MusicDownloadStarter.cancellationGeneration().takeIf { enabled }
+        if (enabled) autoCacheMy(panel.listFor(MusicPanel.FROM_MY))
     }
 
     private fun cacheSelectedTrack(track: MusicTrack) {
