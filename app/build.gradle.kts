@@ -87,6 +87,50 @@ android {
     }
 }
 
+// Собираем проверяемые методы экрана в JUnit-фикстуру с границами вместо Android UI.
+abstract class GenerateMusicBatchEntryTest : DefaultTask() {
+    @get:InputFile abstract val overlayFile: RegularFileProperty
+    @get:InputFile abstract val settingsFile: RegularFileProperty
+    @get:InputFile abstract val templateFile: RegularFileProperty
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val overlay = overlayFile.get().asFile.readText().replace("\r\n", "\n")
+        val settings = settingsFile.get().asFile.readText().replace("\r\n", "\n")
+        fun extract(source: String, pattern: String): String =
+            Regex(pattern, setOf(RegexOption.MULTILINE, RegexOption.DOT_MATCHES_ALL))
+                .find(source)?.value ?: error("MusicBatchEntryTest: отсутствует фрагмент $pattern")
+
+        val members = extract(overlay, """^    private val autoMySubmitted\b.*?(?=^    /\*\*)""").trimEnd()
+        val methods = listOf("onMyTracks", "autoCacheMy", "showAutoMyResult", "refreshCacheSettings",
+            "cacheSelectedTrack", "cacheTrack", "stopCaching", "enqueue")
+        val screen = (listOf(members) + methods.map {
+            extract(overlay, """^    (?:private )?fun ${it}\(.*?^    }""")
+        }).joinToString("\n\n")
+        val preferences = listOf("cacheMusic", "cacheMyMusic").joinToString("\n") {
+            extract(settings, """^    val ${it}: Boolean [^\n]+""")
+        }
+        outputDirectory.file("MusicBatchEntryTest.kt").get().asFile.apply {
+            parentFile.mkdirs()
+            writeText(templateFile.get().asFile.readText().replace("@@OVERLAY@@", screen)
+                .replace("@@SETTINGS@@", preferences))
+        }
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
+    val generate = tasks.register<GenerateMusicBatchEntryTest>("generateMusicBatchEntryTest") {
+        val kotlinSources = layout.projectDirectory.dir("src/main/java/com/example/vkweb")
+        overlayFile.set(kotlinSources.file("overlay/MusicOverlay.kt"))
+        settingsFile.set(kotlinSources.file("settings/AppSettings.kt"))
+        templateFile.set(rootProject.layout.projectDirectory.file("tests/jvm/music_batch/MusicBatchEntryTest.kt.template"))
+        outputDirectory.set(layout.buildDirectory.dir("generated/musicBatchEntryTest"))
+    }
+    val unitTests = variant.hostTests.getValue(com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE)
+    checkNotNull(unitTests.sources.kotlin).addGeneratedSourceDirectory(generate, GenerateMusicBatchEntryTest::outputDirectory)
+}
+
 dependencies {
     // 4.78: версии — последние, что собираются с compileSdk 35 и AGP 8.6 (новее — compileSdk 36/36.1 и новый AGP:
     // отдельный шаг с проверкой на телефоне). Gradle сам сверяет minCompileSdk библиотек при сборке.

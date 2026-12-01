@@ -1,0 +1,270 @@
+import com.example.vkweb.media.CacheBatch
+import com.example.vkweb.media.MusicCacheRequests
+import com.example.vkweb.media.MusicCacheRequests.Kind
+import com.example.vkweb.media.MusicCacheRequests.Outcome
+import com.example.vkweb.media.MusicDownload
+import com.example.vkweb.media.MusicPayload
+import com.example.vkweb.media.MusicRecovery
+import com.example.vkweb.media.MusicSection
+import com.example.vkweb.media.MusicTrack
+import com.example.vkweb.offline.ListMerge
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.lang.ref.WeakReference
+
+class MusicBatchEntryTest {
+    @After
+    fun resetQueue() {
+        MusicDownloadStarter.cancelQueued()
+        MusicDownloadStarter.cancellation = 0
+        MusicCache.cached.clear()
+    }
+
+    @Test
+    fun newEnabledScreenStartsAtCurrentCancellationGeneration() {
+        MusicDownloadStarter.cancellation = 7
+        val screen = Screen(cacheMusic = true, cacheMyMusic = true)
+        screen.refreshCacheSettings()
+        screen.deliver(track(1))
+        assertEquals(listOf("7_1"), MusicCacheWorker.ids)
+    }
+
+    @Test
+    fun stopSurvivesRepeatedSnapshotAndOrdinaryResume() {
+        val screen = Screen(cacheMusic = true, cacheMyMusic = true)
+        screen.deliver(track(1))
+        assertEquals(listOf("7_1"), MusicCacheWorker.ids)
+        screen.stop()
+        screen.refreshCacheSettings()
+        // The extra track is new to the screen. A set of already submitted IDs cannot mask this regression.
+        screen.deliver(track(1), track(2))
+        screen.deliver(track(1), track(2))
+        assertTrue(MusicCacheWorker.ids.isEmpty())
+    }
+
+    @Test
+    fun offAndOnDuringOneSettingsVisitAllowsResubmissionOnResume() {
+        val screen = Screen(cacheMusic = true, cacheMyMusic = true)
+        screen.deliver(track(1))
+        screen.stop()
+        screen.setMass(false)
+        screen.setMass(true)
+        assertTrue(MusicCacheWorker.ids.isEmpty())
+        screen.refreshCacheSettings()
+        assertEquals(listOf("7_1"), MusicCacheWorker.ids)
+    }
+
+    @Test
+    fun massOnlyQueuesMissingTracksWithoutAnyTrackSelection() {
+        val screen = Screen(cacheMusic = false, cacheMyMusic = true)
+        MusicCache.cached += "7_2"
+        screen.deliver(track(1), track(2))
+        screen.deliver(track(1), track(2), track(3))
+        assertEquals(listOf("7_1", "7_3"), MusicCacheWorker.ids)
+        MusicCacheWorker.requests.forEach { request ->
+            assertFalse(request.manualRequest)
+            assertFalse(request.enabled(selection = true, myMusic = false))
+            assertTrue(request.enabled(selection = false, myMusic = true))
+        }
+    }
+
+    @Test
+    fun listeningOnlyQueuesASelectedTrackAndDoesNotSaveTheList() {
+        val screen = Screen(cacheMusic = true, cacheMyMusic = false)
+        val selected = track(2)
+        screen.deliver(track(1), selected)
+        assertTrue(MusicCacheWorker.ids.isEmpty())
+        screen.select(selected)
+        assertEquals(listOf("7_2"), MusicCacheWorker.ids)
+        val request = MusicCacheWorker.requests.single()
+        assertFalse(request.manualRequest)
+        assertFalse(request.enabled(selection = false, myMusic = true))
+        assertTrue(request.enabled(selection = true, myMusic = false))
+    }
+
+    @Test
+    fun manualRequestStillQueuesWhenBothAutomaticModesAreOff() {
+        val screen = Screen(cacheMusic = false, cacheMyMusic = false)
+        val selected = track(2)
+        screen.deliver(track(1), selected)
+        screen.select(selected)
+        assertTrue(MusicCacheWorker.ids.isEmpty())
+        screen.save(selected)
+        assertEquals(listOf("7_2"), MusicCacheWorker.ids)
+        val request = MusicCacheWorker.requests.single()
+        assertTrue(request.manualRequest)
+        assertTrue(request.enabled(selection = false, myMusic = false))
+    }
+
+    @Test
+    fun enablingMassInSettingsStartsFromTheNextVkList() {
+        val screen = Screen(cacheMusic = false, cacheMyMusic = false)
+        screen.setMass(true)
+        screen.refreshCacheSettings()
+        assertTrue(MusicCacheWorker.ids.isEmpty())
+        screen.deliver(track(1))
+        assertEquals(listOf("7_1"), MusicCacheWorker.ids)
+    }
+
+    private fun track(index: Int) = MusicTrack("7_$index", "", "", 0, "")
+
+    private class Screen(cacheMusic: Boolean, cacheMyMusic: Boolean) {
+        private val context = Context(SharedPreferences(mapOf(
+            AppSettings.Keys.CACHE_MUSIC to cacheMusic, AppSettings.Keys.CACHE_MY_MUSIC to cacheMyMusic,
+        )))
+        private val host = Host(context.preferences)
+        private val panel = Panel()
+        private val nowPlaying = Unit
+        private val mainHandler = Handler()
+
+        fun deliver(vararg tracks: MusicTrack) = onMyTracks(MusicPayload(tracks.toList(), hasMore = true))
+        fun select(track: MusicTrack) = cacheSelectedTrack(track)
+        fun save(track: MusicTrack) = cacheTrack(track)
+        fun stop() = stopCaching()
+        fun setMass(enabled: Boolean) = context.preferences.set(AppSettings.Keys.CACHE_MY_MUSIC, enabled)
+
+        private fun show(state: Unit) = Unit
+        private fun onFreshData() = Unit
+        private fun logInfo(message: String, vararg fields: Pair<String, Any?>) = Unit
+        private fun logDebug(message: String, vararg fields: Pair<String, Any?>) = Unit
+        private fun listSummary(result: CacheBatch) = ""
+        private fun pageUrlFor(track: MusicTrack) = MusicCacheWorker.MY_PAGE
+        private fun label(track: MusicTrack) = track.title
+        private fun notice(text: String) = Unit
+        private fun singleBatch(label: String) = CacheBatch(1, label) {}
+
+@@OVERLAY@@
+    }
+}
+
+// Boundaries for Android preferences, list presentation and delivery to the downloader.
+private class SharedPreferences(initial: Map<String, Boolean>) {
+    fun interface OnSharedPreferenceChangeListener {
+        fun changed(prefs: SharedPreferences, key: String)
+    }
+
+    private val values = initial.toMutableMap()
+    private val listeners = mutableSetOf<OnSharedPreferenceChangeListener>()
+
+    fun getBoolean(key: String, default: Boolean) = values[key] ?: default
+    fun set(key: String, value: Boolean) {
+        if (values.put(key, value) != value) listeners.forEach { it.changed(this, key) }
+    }
+    fun registerOnSharedPreferenceChangeListener(listener: OnSharedPreferenceChangeListener) {
+        listeners += listener
+    }
+    fun unregisterOnSharedPreferenceChangeListener(listener: OnSharedPreferenceChangeListener) {
+        listeners -= listener
+    }
+}
+
+private class AppSettings(private val prefs: SharedPreferences) {
+    object Keys {
+        const val CACHE_MUSIC = "cache_music"
+        const val CACHE_MY_MUSIC = "cache_my_music"
+    }
+
+@@SETTINGS@@
+}
+
+private class Context(val preferences: SharedPreferences) {
+    val applicationContext get() = this
+    fun getString(id: Int, label: String) = label
+}
+
+private object PreferenceManager {
+    fun getDefaultSharedPreferences(context: Context) = context.preferences
+}
+
+private class Handler {
+    fun post(action: () -> Unit) = action()
+}
+
+private class Host(prefs: SharedPreferences) {
+    val settings = AppSettings(prefs)
+    val isOnline = true
+    val store = Store()
+
+    fun showToast(id: Int) = Unit
+}
+
+private class Store {
+    fun saveMusic(payload: MusicPayload) = Unit
+}
+
+private object MusicPanel {
+    const val FROM_MY = "my"
+}
+
+private class Panel {
+    val section = MusicSection.MUSIC
+    val isSearching = false
+    var tracks = emptyList<MusicTrack>()
+        private set
+
+    fun updateMy(payload: MusicPayload): List<MusicTrack> {
+        tracks = ListMerge.refresh(tracks, payload.tracks, payload.complete, MusicTrack::id)
+        return tracks
+    }
+    fun listFor(from: String) = tracks
+    fun showCacheResult(summary: String, tracks: List<MusicTrack>) = Unit
+}
+
+private object MusicCache {
+    val cached = mutableSetOf<String>()
+    fun currentGeneration() = 0L
+    fun isCached(id: String) = id in cached
+}
+
+private object MusicCacheWorker {
+    const val MY_PAGE = "https://m.vk.ru/audio"
+    val requests = mutableListOf<MusicCacheRequests.Request>()
+    val ids get() = requests.map { it.id }
+
+    fun enqueue(context: Context, tracks: List<Pair<MusicTrack, MusicCacheRequests.Request>>, page: String) {
+        assertEquals(MY_PAGE, page)
+        requests += tracks.map { (track, request) ->
+            assertEquals(track.id, request.id)
+            request
+        }
+    }
+
+    fun recheckQueue() {
+        val cancelled = requests.filter { it.cancellation != MusicDownloadStarter.cancellationGeneration() }
+        requests.removeAll(cancelled.toSet())
+        cancelled.forEach { it.finish(Outcome.CANCELLED) }
+    }
+}
+
+private class MusicDownloadStarter(context: Context) {
+    fun cache(download: MusicDownload, request: MusicCacheRequests.Request): Nothing =
+        error("Unexpected direct download for ${download.id}")
+
+    data class Progress(val queued: Int)
+    companion object {
+        var cancellation = 0L
+        fun cancellationGeneration() = cancellation
+        fun progress() = Progress(MusicCacheWorker.requests.size)
+        fun cancelQueued() {
+            cancellation++
+            MusicCacheWorker.recheckQueue()
+        }
+    }
+}
+
+private object MusicCacheService {
+    fun ensureRunning(context: Context) = Unit
+}
+
+private object R {
+    object string {
+        const val music_cache_saved = 1
+        const val music_cache_offline = 2
+        const val music_download_unavailable = 3
+        const val music_cache_started = 4
+        const val music_cache_stopped = 5
+    }
+}
