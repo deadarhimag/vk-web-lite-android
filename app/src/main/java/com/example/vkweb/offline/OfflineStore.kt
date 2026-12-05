@@ -145,13 +145,9 @@ class OfflineStore private constructor(context: Context) {
      * Страница сохраняется под двумя именами: по id владельца (адреса /id1, /club1) и по адресу
      * (короткое имя /durov) — чтобы найти её без сети при любом из них. Только первые записи стены.
      */
-    fun saveOwner(payload: OwnerPayload, previous: OwnerPayload?) {
+    fun saveOwner(payload: OwnerPayload) {
         // Лента новостей (3.77) — без шапки, но тоже сохраняется: открывается сразу и без сети.
         if (payload.header == null && !com.example.vkweb.owner.OwnerPath.isFeed(payload.key)) return
-        if (previous != null && payload.key == previous.key && payload.ownerId == previous.ownerId &&
-            payload.header == previous.header && payload.wallSeen == previous.wallSeen && payload.hasMore == previous.hasMore &&
-            payload.posts.take(MAX_SAVED_POSTS) == previous.posts.take(MAX_SAVED_POSTS)
-        ) return
         val text = { payload.toJson(MAX_SAVED_POSTS).toString() }
         write(ownerFile("id:" + payload.ownerId)) { trimOwners(); text() }
         write(ownerFile("path:" + payload.key.lowercase())) { text() }

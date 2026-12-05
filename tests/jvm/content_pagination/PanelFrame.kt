@@ -1,6 +1,5 @@
-package com.example.vkweb.ui
+package com.example.vkweb.paginationfixture
 
-import android.view.View
 
 interface OverlayPanel {
     val frame: PanelFrame

@@ -1,7 +1,5 @@
-package androidx.recyclerview.widget
+package com.example.vkweb.paginationfixture
 
-import android.content.Context
-import android.view.View
 
 open class ListAdapter<T, V> {
     var currentList: List<T> = emptyList()

@@ -931,57 +931,62 @@ test('догрузка стены: сообщество, профиль и ле�
   }
 });
 
-test('догрузка стены: 290 записей страницы, отдельные 10 обновления и следующий курсор', async () => {
-  const w = ownerPage('https://m.vk.ru/club42');
-  const ids = (from, size) => Array.from({ length: size }, (_, i) => -42 + '_' + (from + i));
-  const reply = (from, size, next, owner = -42) => JSON.stringify({ response: {
-    count: 1000, next_from: next, items: Array.from({ length: size }, (_, i) => ({ id: from + i, owner_id: owner, text: 'Тест' })),
-    groups: [{ id: 42, name: 'Тест' }],
-  } });
-  const request = async (cursor, body, owner = -42, extra = '') => {
-    w.reply = () => body;
-    await w.fetch(ownerApi, { method: 'POST', body: 'owner_id=' + owner + '&count=10&access_token=TKN' + extra +
-      (cursor ? '&start_from=' + cursor : '') });
-    await wait(12);
-  };
-  try {
-    for (let offset = 0; offset < 290; offset += 10) {
-      await request(offset ? 'p' + offset : '', reply(offset + 11, 10, 'p' + (offset + 10)), -42, '&filter=owner');
+for (const firstCursor of ['', 'initial']) {
+  test('догрузка стены: 290 + 10, первое обращение ' + (firstCursor ? 'с курсором' : 'с начала'), async () => {
+    const w = ownerPage('https://m.vk.ru/club42');
+    const ids = (from, size) => Array.from({ length: size }, (_, i) => -42 + '_' + (from + i));
+    const reply = (from, size, next, owner = -42) => JSON.stringify({ response: {
+      count: 1000, next_from: next, items: Array.from({ length: size }, (_, i) => ({ id: from + i, owner_id: owner, text: 'Тест' })),
+      groups: [{ id: 42, name: 'Тест' }],
+    } });
+    const request = async (cursor, body, owner = -42, extra = '') => {
+      w.reply = () => body;
+      await w.fetch(ownerApi, { method: 'POST', body: 'owner_id=' + owner + '&count=10&offset=0&access_token=TKN' + extra +
+        (cursor ? '&start_from=' + cursor : '') });
+      await wait(12);
+    };
+    try {
+      for (let offset = 0; offset < 290; offset += 10) {
+        await request(offset ? 'p' + offset : firstCursor, reply(offset + 11, 10, 'p' + (offset + 10)), -42, '&filter=owner');
+      }
+      const deltas = w.sent.map(JSON.parse).filter(p => p.type === 'owner');
+      assert.deepEqual(deltas.flatMap(p => p.posts.map(post => post.key)), ids(11, 290));
+      assert.ok(deltas.every(p => p.posts.length <= 10), 'мост получает только изменившиеся записи');
+      const before = deltas.at(-1);
+      assert.equal(before.needsWallHead, !!firstCursor);
+      w.reply = () => reply(1, 10, 'head-cursor');
+      assert.equal(w.__vkLite.owner('refresh', '1', '/club42'), true);
+      await wait(30);
+      const refresh = lastOf(w, 'ownerRefresh').payload;
+      assert.equal(new URLSearchParams(w.requests.at(-1).body).has('start_from'), false);
+      assert.deepEqual(refresh.posts.map(post => post.key), ids(1, 10));
+      assert.equal(refresh.wallRevision, before.wallRevision, 'обновление начала сохраняет позицию цепочки');
+      assert.equal(refresh.hasMore, true);
+      assert.equal(refresh.complete, false);
+      w.__vkLite.owner('sync');
+      assert.deepEqual(lastOf(w, 'owner').posts.map(post => post.key), ids(1, 300));
+      assert.equal(lastOf(w, 'owner').wallRevision, before.wallRevision);
+      await request('p290', reply(301, 10, 'p290')); // результаты видим, дальше только явный повтор
+      const stalled = lastOf(w, 'owner');
+      assert.deepEqual(stalled.posts.map(post => post.key), ids(301, 10));
+      assert.deepEqual([stalled.stalled, stalled.hasMore, stalled.complete], [true, true, false]);
+      await request('p290', reply(301, 10, 'p300', -43), -43); // другой владелец
+      await request('p290', reply(301, 10, 'p300'), -42, '&filter=all'); // другая выдача
+      await request('p250', reply(301, 10, 'p300')); // старый курсор
+      assert.equal(lastOf(w, 'owner').wallRevision, stalled.wallRevision);
+      await request('p290', reply(301, 10, ''));
+      const end = lastOf(w, 'owner');
+      assert.deepEqual(end.posts.map(post => post.key), ids(301, 10));
+      assert.equal(end.hasMore, false);
+      assert.equal(end.complete, !firstCursor, 'голова и произвольная курсорная цепочка не доказывают полный обход');
+      assert.notEqual(end.wallRevision, before.wallRevision);
+      w.__vkLite.owner('sync');
+      assert.deepEqual(lastOf(w, 'owner').posts.map(post => post.key), ids(1, 310));
+    } finally {
+      await closeAfterMutations(w);
     }
-    const deltas = w.sent.map(JSON.parse).filter(p => p.type === 'owner');
-    assert.deepEqual(deltas.flatMap(p => p.posts.map(post => post.key)), ids(11, 290));
-    assert.ok(deltas.every(p => p.posts.length <= 10), 'мост получает только изменившиеся записи');
-    const before = deltas.at(-1);
-    w.reply = () => reply(1, 10, 'head-cursor');
-    assert.equal(w.__vkLite.owner('refresh', '1', '/club42'), true);
-    await wait(30);
-    const refresh = lastOf(w, 'ownerRefresh').payload;
-    assert.deepEqual(refresh.posts.map(post => post.key), ids(1, 10));
-    assert.equal(refresh.wallRevision, before.wallRevision, 'обновление начала сохраняет позицию цепочки');
-    assert.equal(refresh.hasMore, true);
-    w.__vkLite.owner('sync');
-    assert.deepEqual(lastOf(w, 'owner').posts.map(post => post.key), ids(1, 300));
-    assert.equal(lastOf(w, 'owner').wallRevision, before.wallRevision);
-    await request('p290', reply(301, 10, 'p290')); // результаты видим, дальше только явный повтор
-    const stalled = lastOf(w, 'owner');
-    assert.deepEqual(stalled.posts.map(post => post.key), ids(301, 10));
-    assert.deepEqual([stalled.stalled, stalled.hasMore, stalled.complete], [true, true, false]);
-    await request('p290', reply(301, 10, 'p300', -43), -43); // другой владелец
-    await request('p290', reply(301, 10, 'p300'), -42, '&filter=all'); // другая выдача
-    await request('p250', reply(301, 10, 'p300')); // старый курсор
-    assert.equal(lastOf(w, 'owner').wallRevision, stalled.wallRevision);
-    await request('p290', reply(301, 10, ''));
-    const end = lastOf(w, 'owner');
-    assert.deepEqual(end.posts.map(post => post.key), ids(301, 10));
-    assert.equal(end.hasMore, false);
-    assert.equal(end.complete, true);
-    assert.notEqual(end.wallRevision, before.wallRevision);
-    w.__vkLite.owner('sync');
-    assert.deepEqual(lastOf(w, 'owner').posts.map(post => post.key), ids(1, 310));
-  } finally {
-    await closeAfterMutations(w);
-  }
-});
+  });
+}
 
 test('догрузка стены: свежий повтор начала переоткрывает цепочку, скачок offset отклоняется', async () => {
   const w = ownerPage('https://m.vk.ru/id42');
@@ -1045,6 +1050,109 @@ test('догрузка стены: короткое имя получает уж
     await closeAfterMutations(w);
   }
 });
+
+test('музыка: посторонний API-ответ не отменяет продолжение полного списка', async () => {
+  for (const withAccountReply of [false, true]) {
+    const w = ownerPage('https://m.vk.ru/audio?act=block&block=mine&offset=200');
+    w.sessionStorage.setItem('vkweb_my_audios_block', 'mine');
+    const page = (first, last, hasMore) => JSON.stringify({
+      list: Array.from({ length: last - first + 1 }, (_, i) => JSON.parse(track(first + i, 'my_audios'))),
+      hasMore,
+    });
+    const load = () => w.fetch('https://m.vk.ru/audio?act=load_section');
+    const sync = () => { w.__vkLite.music('sync'); return lastOf(w, 'music'); };
+    try {
+      w.reply = () => page(1, 200, true);
+      await load();
+      await wait(25);
+      assert.equal(sync().items.length, 200);
+
+      let finish;
+      w.reply = () => new Promise(resolve => { finish = resolve; });
+      const more = load();
+      const generation = w.__vkCompat.musicListGeneration();
+      w.history.replaceState(null, '', '/audio?act=block&block=mine&offset=250');
+      assert.equal(w.__vkCompat.musicListGeneration(), generation);
+      if (withAccountReply) {
+        w.reply = () => '{"response":{"ok":true}}';
+        await w.fetch('https://web.api.vk.ru/method/account.getInfo');
+        await wait(20);
+      }
+      finish(page(201, 250, true));
+      await more;
+      await wait(25);
+      assert.deepEqual(sync().items.map(item => item.id), Array.from({ length: 250 }, (_, i) => '2_' + (i + 1)),
+        'ответ аккаунта не принадлежит музыкальной выдаче');
+    } finally {
+      await closeAfterMutations(w);
+    }
+  }
+});
+
+for (const technicalChange of [true, false]) {
+  test('музыка: поздние порции сохраняют порядок и конец ' + (technicalChange ? 'при смене offset' : 'на том же URL'), async () => {
+    const w = ownerPage('https://m.vk.ru/audio?act=block&block=mine%3A1&offset=2');
+    w.sessionStorage.setItem('vkweb_my_audios_block', 'mine%3A1');
+    const endpoint = 'https://m.vk.ru/audio?act=load_section&block=mine%3A1';
+    const source = id => 'https://cs1.userapi.com/audio' + id + '.mp3';
+    const base64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const vkBase64 = 'abcdefghijklmnopqrstuvxyzABCDEFGHIJKLMNOPQRSTUVXYZ0123456789+/';
+    const tuple = (id, name, context = 'my_audios') => {
+      const item = JSON.parse(track(id, context));
+      if (name) item[3] = name;
+      const encoded = Array.from(Buffer.from(source(id)).toString('base64').replace(/=+$/, ''),
+        c => vkBase64[base64.indexOf(c)]).join('');
+      item[2] = '/mp3/audio_api_unavailable.mp3?extra=' + encoded;
+      return item;
+    };
+    const page = (list, hasMore) => JSON.stringify({ list, hasMore });
+    const reply = async (json, url = endpoint) => {
+      w.reply = () => json;
+      await w.fetch(url);
+      await wait(12);
+    };
+    const delayed = () => {
+      let finish;
+      w.reply = () => new Promise(resolve => { finish = resolve; });
+      const pending = w.fetch(endpoint);
+      return async data => { finish(data); await pending; await wait(12); };
+    };
+    const sync = () => { w.__vkLite.music('sync'); return lastOf(w, 'music'); };
+    const navigate = offset => w.history.replaceState(null, '', '/audio?act=block&block=mine%3A1&offset=' + offset);
+    try {
+      await reply(page([tuple(1), tuple(2)], true));
+      assert.equal(sync().items.find(item => item.id === '2_1').url, source(1), 'тот же маршрут может принять свой источник');
+      const earlier = delayed();
+      if (technicalChange) navigate(3);
+      const later = delayed();
+      if (technicalChange) navigate(4);
+      await reply(page([], false)); // служебный ответ без записей не удостоверяет конец
+      assert.equal(sync().hasMore, true);
+      await reply(JSON.stringify({ data: [[tuple(2, 'Обновлённое название')]] }), 'https://m.vk.ru/audio?act=reload_audio');
+      assert.equal(sync().items.find(item => item.id === '2_2').title, 'Обновлённое название');
+      await reply(page([tuple(99)], false), endpoint.replace('block=mine%3A1', 'block=other'));
+      assert.equal(sync().items.some(item => item.id === '2_99'), false);
+      await later(page([tuple(4), tuple(6)], false));
+      assert.equal(sync().complete, true);
+      await earlier(page([tuple(3), tuple(4), tuple(5), tuple(2, 'Старое название'), tuple(100, null, 'recoms')], true));
+      const result = sync();
+      assert.deepEqual(result.items.map(item => item.id), ['2_1', '2_2', '2_3', '2_4', '2_5', '2_6']);
+      assert.equal(result.items.find(item => item.id === '2_2').title, 'Обновлённое название');
+      assert.equal(result.items.find(item => item.id === '2_3').url, technicalChange ? '' : source(3));
+      assert.equal(result.items.find(item => item.id === '2_4').url, technicalChange ? '' : source(4));
+      assert.equal(result.complete, true);
+      assert.equal(result.hasMore, false);
+
+      const previousVisit = delayed();
+      w.history.pushState(null, '', '/audio?act=block&block=other');
+      navigate(4);
+      await previousVisit(page([tuple(101)], true));
+      assert.equal(sync().items.some(item => item.id === '2_101'), false, 'A → B → A меняет семантическое поколение');
+    } finally {
+      await closeAfterMutations(w);
+    }
+  });
+}
 
 test('музыка: 300 треков, повторное открытие, технический URL и уход с маршрута', async () => {
   const w = ownerPage('https://m.vk.ru/audio');

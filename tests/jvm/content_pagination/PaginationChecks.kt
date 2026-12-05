@@ -1,18 +1,15 @@
-import android.view.View
-import androidx.recyclerview.widget.ListAdapter
-import androidx.recyclerview.widget.RecyclerView
+package com.example.vkweb.paginationfixture
+
 import com.example.vkweb.owner.OwnerActions
-import com.example.vkweb.owner.OwnerAdapter
 import com.example.vkweb.owner.OwnerHeader
-import com.example.vkweb.owner.OwnerPanel
 import com.example.vkweb.owner.OwnerPayload
 import com.example.vkweb.owner.OwnerRow
 import com.example.vkweb.owner.OwnerRefreshResult
 import com.example.vkweb.owner.PostPhoto
 import com.example.vkweb.owner.WallPost
-import com.example.vkweb.ui.RefreshableList
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Test
 
 private object Actions : OwnerActions {
     override fun openLink(target: String) {}
@@ -104,7 +101,20 @@ private fun savedAndPaged() {
     println("PASS native saved 330 and live 1010, exact order for community, profile and feed")
 }
 
-private fun music() {
+private fun cursorBeforeHead() {
+    val root = View()
+    val panel = OwnerPanel(root, Actions, {})
+    panel.show("/club42")
+    panel.showSaved(decode(wire(1..330, "", "replace")))
+    val cursorPage = wire(11..300, "test:29", "replace").put("needsWallHead", true)
+    panel.update(decode(cursorPage))
+    panel.update(decode(wire(1..10, "test:29", "prepend")))
+    panel.update(decode(wire(301..310, "test:30", more = false).put("complete", false)))
+    check(!panel.current!!.hasMore)
+    check(numbers(panel) == (1..330).toList()) { "refresh plus an unverified cursor chain cannot prune saved posts" }
+}
+
+private fun music(withSnapshots: Boolean) {
     val view = RecyclerView()
     val saved = (1..300).toList()
     var requests = 0
@@ -116,8 +126,10 @@ private fun music() {
         check(list.refresh(fresh, hasMore = true, sameList = true, complete = false) == saved)
         view.scrollToEnd()
         check(requests == before + 1) { "stopped after $count fresh tracks with 300 saved, requests=$requests" }
-        repeat(4) { list.refresh(fresh, hasMore = true, sameList = true, complete = false) }
-        check(requests == before + 1) { "repeat snapshot requested another page" }
+        if (withSnapshots) {
+            repeat(4) { list.refresh(fresh, hasMore = true, sameList = true, complete = false) }
+            check(requests == before + 1) { "repeat snapshot requested another page" }
+        }
     }
     list.clear()
     list.showSaved(saved)
@@ -128,17 +140,11 @@ private fun music() {
     println("PASS music: saved 300; 50 → 300 live; repeated snapshots and reopen")
 }
 
-fun main(args: Array<String>) {
-    when (args.singleOrNull()) {
-        "decode" -> nativeDecode()
-        "interface" -> interface300()
-        "saved" -> savedAndPaged()
-        "music" -> music()
-        else -> {
-            nativeDecode()
-            interface300()
-            savedAndPaged()
-            music()
-        }
-    }
+class PaginationChecks {
+    @Test fun nativeDecodeOver300() = nativeDecode()
+    @Test fun continueAfter290Plus10() = interface300()
+    @Test fun savedTailAndTerminalPage() = savedAndPaged()
+    @Test fun retainsSavedPostsAfterCursorAndExplicitHead() = cursorBeforeHead()
+    @Test fun musicWithSaved300() = music(withSnapshots = false)
+    @Test fun musicIgnoresRepeatedSnapshots() = music(withSnapshots = true)
 }

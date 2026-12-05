@@ -18,7 +18,7 @@
   // раньше это принималось за «весь список», и приложение выбрасывало сохранённые треки (список «сжимался»).
   var musicHasMoreKnown = false;
   var musicListKey = '';
-  var legacyListOrder = 0;
+  var legacyMoreOrder = 0;
 
   // Главная «Моей музыки» показывает лишь несколько верхних треков (превью), а полный список — на отдельной странице
   // (/audio?act=block&block=…). Раньше экран показывал сохранённый полный список, но включить трек можно было только
@@ -455,6 +455,7 @@
     musicOrder = [];
     musicHasMore = false;
     musicHasMoreKnown = false;
+    legacyMoreOrder = 0;
     musicChannel.reset();
     // Результаты поиска пришли ответом API раньше, чем страница сменила адрес на поиск (ввод в её поле): список нового
     // адреса начинается с них.
@@ -595,13 +596,19 @@
     rememberStreams(id, streams, stamp);
   }
 
-  function rememberTrack(t, stamp, listOnly) {
+  function rememberTrack(t, stamp, listOnly, pageOrder) {
     // Список поиска собран из ответа API: кортежи в вёрстке этой страницы — её подборки, а не найденное.
     if (apiSearchKey && apiSearchKey === musicListKey) return false;
     var id = t[1] + '_' + t[0];
-    if (collectingResponse) responseIds[id] = true;
     var known = musicTracks[id];
     var mine = typeof t[11] === 'string' && t[11].indexOf(MY_AUDIOS) !== -1;
+    var latePage = pageOrder && (pageOrder.index >= 0 || pageOrder.order < legacyMoreOrder);
+    if (known && mine && pageOrder && pageOrder.index >= 0) {
+      var overlap = musicOrder.indexOf(id, pageOrder.index);
+      if (overlap >= 0) pageOrder.index = overlap + 1;
+    }
+    if ((listOnly || latePage) && (!mine || known && stamp.order < legacyMoreOrder)) return false;
+    if (collectingResponse && !responseIds[id]) responseIds[id] = pageOrder && mine ? pageOrder.order : true;
     // На главной — только «Мои треки» (без рекомендаций); на странице плейлиста — все его треки.
     if (!known && !mine && isMyAudiosPage()) return false;
     if (!listOnly) rememberTupleStream(id, t, stamp);
@@ -618,20 +625,23 @@
       added: mine || trackLiked(t) || !!(known && known.added),
       key: typeof t[24] === 'string' ? t[24].replace(/[^0-9a-zA-Z]/g, '').slice(0, 40) : (known ? known.key : '')
     };
-    if (!known) musicOrder.push(id);
+    if (!known) {
+      if (mine && pageOrder && pageOrder.index >= 0) musicOrder.splice(pageOrder.index++, 0, id);
+      else musicOrder.push(id);
+    }
     return !known;
   }
 
-  function collectTracks(node, depth, stamp, listOnly) {
+  function collectTracks(node, depth, stamp, listOnly, pageOrder) {
     if (!node || typeof node !== 'object' || depth > 30) return false;
     var changed = false;
     if (Array.isArray(node)) {
-      if (isTrackTuple(node)) return rememberTrack(node, stamp, listOnly);
-      for (var i = 0; i < node.length; i++) changed = collectTracks(node[i], depth + 1, stamp, listOnly) || changed;
+      if (isTrackTuple(node)) return rememberTrack(node, stamp, listOnly, pageOrder);
+      for (var i = 0; i < node.length; i++) changed = collectTracks(node[i], depth + 1, stamp, listOnly, pageOrder) || changed;
       return changed;
     }
     // Плейлист в ответе: добавлен ли он к себе (4.45).
-    if (node.type === 'playlist' && typeof node.isFollowed === 'boolean' && (typeof node.ownerId === 'number' || typeof node.owner_id === 'number')) {
+    if (!listOnly && node.type === 'playlist' && typeof node.isFollowed === 'boolean' && (typeof node.ownerId === 'number' || typeof node.owner_id === 'number')) {
       playlistFollowed[String(typeof node.ownerId === 'number' ? node.ownerId : node.owner_id) + '_' + String(node.id)] = node.isFollowed;
     }
     // Плейлист «Моих треков» (или открытый плейлист): по нему узнаём, есть ли ещё страницы.
@@ -640,12 +650,17 @@
       var ofMine = isTrackTuple(first) && String(first[11] || '').indexOf(MY_AUDIOS) !== -1;
       // На странице плейлиста приходят только его треки: ответ с «есть ли ещё» относится к нему.
       if (ofMine || (isTrackTuple(first) && !isMyList())) {
-        musicHasMore = node.hasMore;
-        musicHasMoreKnown = true;
+        // Порядок относится только к признаку продолжения подтверждённой порции. Поздняя порция
+        // всё ещё может содержать недостающие записи, но не должна отменять более свежий конец списка.
+        if (!pageOrder || pageOrder.order >= legacyMoreOrder) {
+          if (pageOrder) legacyMoreOrder = pageOrder.order;
+          musicHasMore = node.hasMore;
+          musicHasMoreKnown = true;
+        }
       }
     }
     for (var key in node) {
-      if (Object.prototype.hasOwnProperty.call(node, key)) changed = collectTracks(node[key], depth + 1, stamp, listOnly) || changed;
+      if (Object.prototype.hasOwnProperty.call(node, key)) changed = collectTracks(node[key], depth + 1, stamp, listOnly, pageOrder) || changed;
     }
     return changed;
   }
@@ -658,10 +673,21 @@
 
   function onMusicResponse(url, body, text, stamp) {
     var listOnly = !!stamp && stamp.route !== musicPageGeneration();
-    if (listOnly && (!isMyList() || stamp.musicList !== window.__vkCompat.musicListGeneration() ||
-        stamp.order <= legacyListOrder)) return;
+    var ownList = isMyList();
+    if (listOnly && (!ownList || stamp.musicList !== window.__vkCompat.musicListGeneration())) return;
     var first = text.charAt(0);
     if (first !== '{' && first !== '[') return;
+    var legacyPage = false;
+    if (ownList) {
+      var request = new URL(url, location.href);
+      if (request.origin === location.origin && request.pathname === '/audio') {
+        var params = new URLSearchParams(body || '');
+        legacyPage = (request.searchParams.get('act') || params.get('act')) === 'load_section';
+        var block = request.searchParams.get('block') || params.get('block');
+        if (legacyPage && block && block !== new URLSearchParams('block=' + (stored(MY_BLOCK_KEY) || '')).get('block')) return;
+      }
+    }
+    if (listOnly && !legacyPage) return;
     var data;
     try { data = JSON.parse(text); } catch (e) { return; }
     var reload = isReloadResponse(data);
@@ -678,12 +704,16 @@
         else rememberTupleStream(id, t, stamp);
       });
     } else {
-      if (stamp) legacyListOrder = Math.max(legacyListOrder, stamp.order);
+      // Поздняя порция встаёт перед уже принятыми строками более поздних запросов того же списка.
+      var pageOrder = legacyPage && stamp ? {
+        order: stamp.order,
+        index: musicOrder.findIndex(function (id) { return typeof responseIds[id] === 'number' && responseIds[id] > stamp.order; })
+      } : null;
       collectingResponse = true;
       try {
-        collectTracks(data, 0, stamp, listOnly);
+        collectTracks(data, 0, stamp, listOnly, pageOrder);
         // Страница при переходе получает вёрстку нового списка строкой (поле html): треки в ней — точно нового списка.
-        collectHtmlTracks(data, 0, stamp, listOnly);
+        collectHtmlTracks(data, 0, stamp, listOnly, pageOrder);
       } finally { collectingResponse = false; }
     }
     scheduleMusicNotify();
@@ -691,7 +721,7 @@
   }
 
   /** Кортежи треков из вёрстки, пришедшей строкой в ответе (data-audio="[…]"). */
-  function collectHtmlTracks(node, depth, stamp, listOnly) {
+  function collectHtmlTracks(node, depth, stamp, listOnly, pageOrder) {
     if (!node || depth > 6) return;
     if (typeof node === 'string') {
       if (node.indexOf('data-audio') === -1) return;
@@ -700,12 +730,12 @@
       var box = document.createElement('textarea');
       while ((m = re.exec(node))) {
         box.innerHTML = m[2]; // HTML-коды (&quot;) → текст
-        try { var t = JSON.parse(box.value); if (isTrackTuple(t)) rememberTrack(t, stamp, listOnly); } catch (e) { /* чужая разметка */ }
+        try { var t = JSON.parse(box.value); if (isTrackTuple(t)) rememberTrack(t, stamp, listOnly, pageOrder); } catch (e) { /* чужая разметка */ }
       }
       return;
     }
     if (typeof node !== 'object') return;
-    for (var k in node) if (Object.prototype.hasOwnProperty.call(node, k)) collectHtmlTracks(node[k], depth + 1, stamp, listOnly);
+    for (var k in node) if (Object.prototype.hasOwnProperty.call(node, k)) collectHtmlTracks(node[k], depth + 1, stamp, listOnly, pageOrder);
   }
 
   // Вёрстка повторяет прежний список (те же треки в том же порядке с начала) — это его перерисовка, а не новый список.

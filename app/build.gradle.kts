@@ -119,6 +119,35 @@ abstract class GenerateMusicBatchEntryTest : DefaultTask() {
     }
 }
 
+// Для JVM-тестов переносим реальные классы в пакет фикстуры, где Android-границы заменены заглушками.
+abstract class GeneratePaginationFixtures : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val productionFiles: ConfigurableFileCollection
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val folder = outputDirectory.get().asFile
+        folder.mkdirs()
+        val packagePrefix = "package "
+        val boundaryImports = Regex(
+            """^import (android[.]|androidx[.]recyclerview[.]|com[.]example[.]vkweb[.](diag[.]|R$|Background$|ui[.](OverlayPanel|PanelFrame|ListUpdates|LoadMoreTrigger)$))""",
+        )
+        productionFiles.forEach { input ->
+            val lines = input.readLines()
+            val originalPackage = lines.first().removePrefix(packagePrefix)
+            check(originalPackage != lines.first()) { "Pagination fixture needs a package: ${input.name}" }
+            val source = lines.drop(1).filterNot(boundaryImports::containsMatchIn).joinToString("\n")
+                .replace("com.example.vkweb.diag.AppLog", "AppLog")
+                .replace("com.example.vkweb.diag.LogTag", "LogTag")
+            folder.resolve(input.name).writeText(
+                "package com.example.vkweb.paginationfixture\n\nimport ${originalPackage}.*\n$source\n",
+            )
+        }
+    }
+}
+
 androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
     val generate = tasks.register<GenerateMusicBatchEntryTest>("generateMusicBatchEntryTest") {
         val kotlinSources = layout.projectDirectory.dir("src/main/java/com/example/vkweb")
@@ -128,7 +157,18 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("debug")
         outputDirectory.set(layout.buildDirectory.dir("generated/musicBatchEntryTest"))
     }
     val unitTests = variant.hostTests.getValue(com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE)
-    checkNotNull(unitTests.sources.kotlin).addGeneratedSourceDirectory(generate, GenerateMusicBatchEntryTest::outputDirectory)
+    val testSources = checkNotNull(unitTests.sources.kotlin)
+    testSources.addGeneratedSourceDirectory(generate, GenerateMusicBatchEntryTest::outputDirectory)
+    val pagination = tasks.register<GeneratePaginationFixtures>("generatePaginationFixtures") {
+        val kotlinSources = layout.projectDirectory.dir("src/main/java/com/example/vkweb")
+        productionFiles.from(listOf(
+            "owner/OwnerPanel.kt", "ui/LoadMoreTrigger.kt", "ui/ListUpdates.kt", "ui/RefreshableList.kt",
+            "offline/OfflineStore.kt",
+        ).map(kotlinSources::file))
+        outputDirectory.set(layout.buildDirectory.dir("generated/paginationFixtures"))
+    }
+    testSources.addGeneratedSourceDirectory(pagination, GeneratePaginationFixtures::outputDirectory)
+    testSources.addStaticSourceDirectory(rootProject.file("tests/jvm/content_pagination").path)
 }
 
 dependencies {

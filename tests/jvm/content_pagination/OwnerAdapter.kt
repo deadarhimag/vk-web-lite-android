@@ -1,6 +1,8 @@
-package com.example.vkweb.owner
+package com.example.vkweb.paginationfixture
 
-import androidx.recyclerview.widget.ListAdapter
+
+import com.example.vkweb.owner.OwnerActions
+import com.example.vkweb.owner.OwnerRow
 
 class OwnerAdapter(actions: OwnerActions, val onRetry: () -> Unit = {}) : ListAdapter<OwnerRow, Unit>() {
     var ownerId = 0L

@@ -1,7 +1,5 @@
-package android.view
+package com.example.vkweb.paginationfixture
 
-import android.content.Context
-import androidx.recyclerview.widget.RecyclerView
 
 class View(val context: Context = Context()) {
     val list = RecyclerView(context)

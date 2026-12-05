@@ -153,7 +153,6 @@ class OwnerOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.o
             "сообщество" to payload.header?.let { !it.isUser },
         )
         update()
-        val previous = panel.current
         if (!panel.update(payload)) return
         val current = panel.current ?: return
         host.prefetchImages(current.imageUrls())
@@ -161,7 +160,7 @@ class OwnerOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.o
             knownKeys += OwnerPath.keyOf(payload.key).lowercase()
             if (pendingRefresh == null && !refreshFailed) onFreshData(payload.snapshot || payload.needsWallHead)
             // Сохраняем то, что на экране: свежие записи и ещё не догруженные из прежнего сохранения.
-            host.store.saveOwner(current, previous)
+            host.store.saveOwner(current)
         }
         if (payload.needsWallHead && isShown && host.isOnline && !wallHeadRequested) {
             logInfo("стена получена с курсором, запрошено начало стены")
