@@ -3,14 +3,22 @@
   'use strict';
   if (window.__vkCompat) return;
   var MAX_JSON = 8 * 1024 * 1024, MAX_BATCH = 100;
-  var page = '', generation = 0, health = Object.create(null);
+  var page = '', generation = 0, listPage = '', listGeneration = 0, health = Object.create(null);
   var documentId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
   var apiStats = { standard: 0, alternate: 0, errors: 0, unknown: 0 };
   function own(value, key) { return value && Object.prototype.hasOwnProperty.call(value, key); }
   function object(value) { return value && typeof value === 'object' && !Array.isArray(value); }
+  function musicListRoute() {
+    var query = location.search.slice(1).split('&').filter(function (part) { return !/^(offset|from)=/.test(part); }).join('&');
+    return location.pathname + (query ? '?' + query : '');
+  }
   function syncPage() {
     var key = location.pathname + location.search;
-    if (key !== page) { page = key; generation++; health = Object.create(null); }
+    if (key !== page) {
+      page = key; generation++; health = Object.create(null);
+      var listKey = musicListRoute();
+      if (listKey !== listPage) { listPage = listKey; listGeneration++; }
+    }
   }
   function parse(text) {
     if (typeof text !== 'string' || text.length > MAX_JSON) return null;
@@ -116,6 +124,8 @@
   }
   Object.defineProperty(window, '__vkCompat', { value: Object.freeze({ protocol: 1, parse: parse, api: api,
     batch: batch, choose: choose, describe: describe, validReadList: validReadList,
+    musicListRoute: musicListRoute,
+    musicListGeneration: function () { syncPage(); return listGeneration; },
     generation: function () { syncPage(); return generation; } }), writable: false, configurable: false });
   // Observe real navigation calls; never initiate one or change its return value/arguments.
   ['pushState', 'replaceState'].forEach(function (name) {

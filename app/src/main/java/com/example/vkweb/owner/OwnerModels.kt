@@ -220,6 +220,10 @@ data class OwnerPayload(
     val wallSeen: Boolean,
     val snapshot: Boolean = false,
     val needsWallHead: Boolean = false,
+    val wallRevision: String = "",
+    val postsMode: OwnerPostsMode = OwnerPostsMode.REPLACE,
+    val complete: Boolean = false,
+    val stalled: Boolean = false,
 ) {
     /**
      * Картинки страницы для заблаговременной загрузки: фото владельца, обложка, а у первых записей — авторы и
@@ -248,20 +252,32 @@ data class OwnerPayload(
     companion object {
         /** Тип сообщения страницы (поле type). */
         const val TYPE = "owner"
-        private const val MAX_POSTS = 300
         private const val PREFETCH_POSTS = 20
 
         fun fromJson(json: JSONObject): OwnerPayload? {
             val ownerId = json.optLong("ownerId")
             if (ownerId == 0L) return null
             val key = json.optString("key").take(200)
-            if (!key.startsWith("/")) return null
+            if (safePath(key).isEmpty()) return null
+            val feed = OwnerPath.isFeed(key)
+            val expected = if (feed) OwnerPath.FEED_ID else OwnerPath.ownerIdOf(key)
+            if (expected != null && expected != ownerId) return null
+            val live = json.has("postsMode")
+            val header = json.optJSONObject("header")?.let(OwnerHeader::fromJson)
+            if (live && header != null && header.ownerId != ownerId) return null
+            val mode = when (json.optString("postsMode")) {
+                "append" -> OwnerPostsMode.APPEND
+                "prepend" -> OwnerPostsMode.PREPEND
+                "replace", "" -> OwnerPostsMode.REPLACE
+                else -> return null
+            }
             val posts = ArrayList<WallPost>()
             val seen = HashSet<String>()
             val array = json.optJSONArray("posts")
             if (array != null) {
-                for (i in 0 until minOf(array.length(), MAX_POSTS)) {
+                for (i in 0 until array.length()) {
                     val post = array.optJSONObject(i)?.let { WallPost.fromJson(it) } ?: continue
+                    if (live && (!VkIds.isMediaId(post.key) || (!feed && post.key.substringBefore('_').toLongOrNull() != ownerId))) continue
                     if (seen.add(post.key)) posts += post
                 }
             }
@@ -270,14 +286,20 @@ data class OwnerPayload(
                 needsWallHead = ownerId < 0 && json.optBoolean("wallSeen") && json.optBoolean("needsWallHead"),
                 key = key,
                 ownerId = ownerId,
-                header = json.optJSONObject("header")?.let(OwnerHeader::fromJson),
+                header = header,
                 posts = posts,
                 hasMore = json.optBoolean("hasMore"),
                 wallSeen = json.optBoolean("wallSeen"),
+                wallRevision = json.optString("wallRevision").take(80),
+                postsMode = mode,
+                complete = json.optBoolean("complete") && json.optBoolean("wallSeen") && !json.optBoolean("hasMore"),
+                stalled = json.optBoolean("stalled") && json.optBoolean("hasMore"),
             )
         }
     }
 }
+
+enum class OwnerPostsMode { REPLACE, APPEND, PREPEND }
 
 /** Итог сетевого обновления стены: [reason] пусто - успех; [detail] - что ответил VK, для журнала (5.00.16). */
 internal data class OwnerRefreshResult(

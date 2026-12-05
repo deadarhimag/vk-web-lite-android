@@ -132,7 +132,8 @@ class OwnerOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.o
     }
 
     override fun onUrlChanged(uri: Uri, isVideoSite: Boolean) {
-        val feed = !isVideoSite && OwnerPath.isFeed(uri.path) && host.settings.nativeFeed
+        val feed = !isVideoSite && OwnerPath.isFeed(uri.path) && host.settings.nativeFeed &&
+            "section" !in uri.queryParameterNames
         val k = if (!isVideoSite && (OwnerPath.isCandidate(uri.path) || feed)) OwnerPath.keyOf(uri.path) else null
         if (k == null || key == null || !OwnerPath.sameKey(k, key)) onOwnerPageChanged(k)
         update()
@@ -152,13 +153,15 @@ class OwnerOverlay(host: OverlayHost, root: View) : PageOverlay(host, R.string.o
             "сообщество" to payload.header?.let { !it.isUser },
         )
         update()
-        panel.update(payload)
-        host.prefetchImages(payload.imageUrls())
+        val previous = panel.current
+        if (!panel.update(payload)) return
+        val current = panel.current ?: return
+        host.prefetchImages(current.imageUrls())
         if (payload.header != null || OwnerPath.isFeed(payload.key)) {
             knownKeys += OwnerPath.keyOf(payload.key).lowercase()
             if (pendingRefresh == null && !refreshFailed) onFreshData(payload.snapshot || payload.needsWallHead)
             // Сохраняем то, что на экране: свежие записи и ещё не догруженные из прежнего сохранения.
-            panel.current?.let(host.store::saveOwner)
+            host.store.saveOwner(current, previous)
         }
         if (payload.needsWallHead && isShown && host.isOnline && !wallHeadRequested) {
             logInfo("стена получена с курсором, запрошено начало стены")

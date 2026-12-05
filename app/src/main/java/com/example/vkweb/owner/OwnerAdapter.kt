@@ -1,6 +1,7 @@
 package com.example.vkweb.owner
 
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
@@ -8,7 +9,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.example.vkweb.R
 
 /** Шапка и стена своего экрана страницы. Строки — [OwnerRow], нажатия — [OwnerActions]. */
-class OwnerAdapter(private val actions: OwnerActions) : ListAdapter<OwnerRow, RecyclerView.ViewHolder>(Diff) {
+class OwnerAdapter(private val actions: OwnerActions, private val onRetry: () -> Unit) : ListAdapter<OwnerRow, RecyclerView.ViewHolder>(Diff) {
 
     /** Чей это экран (id владельца в API). */
     var ownerId: Long = 0
@@ -21,7 +22,7 @@ class OwnerAdapter(private val actions: OwnerActions) : ListAdapter<OwnerRow, Re
     override fun getItemViewType(position: Int): Int = when (getItem(position)) {
         is OwnerRow.Header -> TYPE_HEADER
         is OwnerRow.Post -> TYPE_POST
-        OwnerRow.Footer -> TYPE_FOOTER
+        is OwnerRow.Footer -> TYPE_FOOTER
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
@@ -39,12 +40,21 @@ class OwnerAdapter(private val actions: OwnerActions) : ListAdapter<OwnerRow, Re
         when (val row = getItem(position)) {
             is OwnerRow.Header -> (holder as OwnerHeaderHolder).bind(row)
             is OwnerRow.Post -> (holder as PostHolder).bind(row.post)
-            OwnerRow.Footer -> Unit
+            is OwnerRow.Footer -> (holder as FooterHolder).bind(row.retry)
         }
     }
 
-    /** «Догружается…» внизу стены: только индикатор. */
-    private class FooterHolder(view: android.view.View) : RecyclerView.ViewHolder(view)
+    private inner class FooterHolder(view: View) : RecyclerView.ViewHolder(view) {
+        private val loading = view.findViewById<View>(R.id.owner_more_loading)
+        private val retry = view.findViewById<View>(R.id.owner_more_retry)
+
+        init { retry.setOnClickListener { onRetry() } }
+
+        fun bind(canRetry: Boolean) {
+            loading.visibility = if (canRetry) View.GONE else View.VISIBLE
+            retry.visibility = if (canRetry) View.VISIBLE else View.GONE
+        }
+    }
 
     private companion object {
         const val TYPE_HEADER = 0

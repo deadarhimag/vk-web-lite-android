@@ -8,7 +8,6 @@
   // проигрыватель приложения.
   var VkVideo = (function () {
     var NOTIFY_MS = 250;
-    var MAX_VIDEOS = 300;
     var METHODS = /^catalog\.(getVideo|getSection|getBlockItems)$/;
     var MP4_ORDER = ['mp4_720', 'mp4_480', 'mp4_1080', 'mp4_360', 'mp4_240', 'mp4_144'];
 
@@ -108,7 +107,6 @@
         if (v.is_ads === 1 || v.is_ads === true) return;
         var key = v.owner_id + '_' + v.id;
         if (!s.videos[key]) {
-          if (s.order.length >= MAX_VIDEOS) return;
           s.order.push(key);
           added++;
         }

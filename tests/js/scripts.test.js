@@ -899,6 +899,230 @@ async function readOwner(w) {
   w.__vkLite.owner('sync');
 }
 
+test('догрузка стены: сообщество, профиль и лента проходят 300, 500 и 1000', async () => {
+  for (const [path, method, owner] of [
+    ['/club42', 'owners.getMainTab', -42], ['/id42', 'wall.get', 42], ['/feed', 'newsfeed.get', 42],
+  ]) {
+    const w = ownerPage('https://m.vk.ru' + path);
+    try {
+      const feed = path === '/feed';
+      const endpoint = 'https://web.api.vk.ru/method/' + method;
+      const keys = [];
+      for (let offset = 0; offset < 1010; offset += 10) {
+        const items = Array.from({ length: 10 }, (_, i) => feed
+          ? { source_id: owner, post_id: offset + i + 1, type: 'post', text: 'Тест' }
+          : { owner_id: owner, id: offset + i + 1, text: 'Тест' });
+        w.reply = () => JSON.stringify({ response: { items, count: 1010, next_from: offset < 1000 ? 'c' + (offset + 10) : '' } });
+        const params = new URLSearchParams({ access_token: 'TKN' });
+        if (!feed) params.set('owner_id', owner);
+        if (offset) params.set('start_from', 'c' + offset);
+        await w.fetch(endpoint, { method: 'POST', body: params.toString() });
+        await wait(1);
+        w.__vkLite.owner('sync');
+        const result = lastOf(w, 'owner');
+        keys.push(...items.map((_, i) => owner + '_' + (offset + i + 1)));
+        assert.equal(result.hasMore, offset < 1000, path + ' после ' + keys.length + ' записей');
+        assert.deepEqual(result.posts.map(post => post.key), keys);
+        w.sent.length = 0;
+      }
+    } finally {
+      await closeAfterMutations(w);
+    }
+  }
+});
+
+test('догрузка стены: 290 записей страницы, отдельные 10 обновления и следующий курсор', async () => {
+  const w = ownerPage('https://m.vk.ru/club42');
+  const ids = (from, size) => Array.from({ length: size }, (_, i) => -42 + '_' + (from + i));
+  const reply = (from, size, next, owner = -42) => JSON.stringify({ response: {
+    count: 1000, next_from: next, items: Array.from({ length: size }, (_, i) => ({ id: from + i, owner_id: owner, text: 'Тест' })),
+    groups: [{ id: 42, name: 'Тест' }],
+  } });
+  const request = async (cursor, body, owner = -42, extra = '') => {
+    w.reply = () => body;
+    await w.fetch(ownerApi, { method: 'POST', body: 'owner_id=' + owner + '&count=10&access_token=TKN' + extra +
+      (cursor ? '&start_from=' + cursor : '') });
+    await wait(12);
+  };
+  try {
+    for (let offset = 0; offset < 290; offset += 10) {
+      await request(offset ? 'p' + offset : '', reply(offset + 11, 10, 'p' + (offset + 10)), -42, '&filter=owner');
+    }
+    const deltas = w.sent.map(JSON.parse).filter(p => p.type === 'owner');
+    assert.deepEqual(deltas.flatMap(p => p.posts.map(post => post.key)), ids(11, 290));
+    assert.ok(deltas.every(p => p.posts.length <= 10), 'мост получает только изменившиеся записи');
+    const before = deltas.at(-1);
+    w.reply = () => reply(1, 10, 'head-cursor');
+    assert.equal(w.__vkLite.owner('refresh', '1', '/club42'), true);
+    await wait(30);
+    const refresh = lastOf(w, 'ownerRefresh').payload;
+    assert.deepEqual(refresh.posts.map(post => post.key), ids(1, 10));
+    assert.equal(refresh.wallRevision, before.wallRevision, 'обновление начала сохраняет позицию цепочки');
+    assert.equal(refresh.hasMore, true);
+    w.__vkLite.owner('sync');
+    assert.deepEqual(lastOf(w, 'owner').posts.map(post => post.key), ids(1, 300));
+    assert.equal(lastOf(w, 'owner').wallRevision, before.wallRevision);
+    await request('p290', reply(301, 10, 'p290')); // результаты видим, дальше только явный повтор
+    const stalled = lastOf(w, 'owner');
+    assert.deepEqual(stalled.posts.map(post => post.key), ids(301, 10));
+    assert.deepEqual([stalled.stalled, stalled.hasMore, stalled.complete], [true, true, false]);
+    await request('p290', reply(301, 10, 'p300', -43), -43); // другой владелец
+    await request('p290', reply(301, 10, 'p300'), -42, '&filter=all'); // другая выдача
+    await request('p250', reply(301, 10, 'p300')); // старый курсор
+    assert.equal(lastOf(w, 'owner').wallRevision, stalled.wallRevision);
+    await request('p290', reply(301, 10, ''));
+    const end = lastOf(w, 'owner');
+    assert.deepEqual(end.posts.map(post => post.key), ids(301, 10));
+    assert.equal(end.hasMore, false);
+    assert.equal(end.complete, true);
+    assert.notEqual(end.wallRevision, before.wallRevision);
+    w.__vkLite.owner('sync');
+    assert.deepEqual(lastOf(w, 'owner').posts.map(post => post.key), ids(1, 310));
+  } finally {
+    await closeAfterMutations(w);
+  }
+});
+
+test('догрузка стены: свежий повтор начала переоткрывает цепочку, скачок offset отклоняется', async () => {
+  const w = ownerPage('https://m.vk.ru/id42');
+  const fetchPage = async (args, ids, next, count = 31) => {
+    w.reply = () => JSON.stringify({ response: { count, next_from: next,
+      items: ids.map(id => ({ id, owner_id: 42, text: 'Тест' })) } });
+    await w.fetch('https://web.api.vk.ru/method/wall.get', { method: 'POST', body: 'owner_id=42&access_token=TKN&' + args });
+    await wait(12);
+  };
+  try {
+    await fetchPage('offset=0&filter=owner', [1, 2]);
+    const start = lastOf(w, 'owner');
+    await fetchPage('offset=30&filter=owner', [31]);
+    assert.equal(lastOf(w, 'owner').wallRevision, start.wallRevision);
+    await fetchPage('offset=2', [99]);
+    assert.equal(lastOf(w, 'owner').wallRevision, start.wallRevision, 'offset другого фильтра отклонён');
+    await fetchPage('offset=2&filter=owner', [3]);
+    assert.equal(lastOf(w, 'owner').posts[0].key, '42_3');
+
+    await fetchPage('offset=0', [1, 2], 'p2');
+    await fetchPage('start_from=p2', [3], 'old-p3');
+    await fetchPage('offset=0', [1, 2], 'p2');
+    const restarted = lastOf(w, 'owner');
+    assert.equal(restarted.postsMode, 'replace');
+    assert.deepEqual(restarted.posts.map(post => post.key), ['42_1', '42_2']);
+    await fetchPage('start_from=p2', [3], 'new-p3');
+    await fetchPage('start_from=new-p3', [4], '');
+    assert.equal(lastOf(w, 'owner').complete, true);
+    w.__vkLite.owner('sync');
+    assert.deepEqual(lastOf(w, 'owner').posts.map(post => post.key), ['42_1', '42_2', '42_3', '42_4']);
+
+    w.reply = () => '{"response":{"items":[]}}';
+    await w.fetch('https://web.api.vk.ru/method/wall.get', { method: 'POST', body: 'owner_id=42&access_token=TKN' });
+    await wait(12);
+    assert.deepEqual(lastOf(w, 'owner').posts.map(post => post.key), ['42_1', '42_2', '42_3', '42_4']);
+  } finally {
+    await closeAfterMutations(w);
+  }
+});
+
+test('догрузка стены: короткое имя получает уже пришедшие записи, автор обновляется без прогресса', async () => {
+  const w = ownerPage('https://m.vk.ru/syntheticgroup');
+  const call = async (method, response, params = '') => {
+    w.reply = () => JSON.stringify({ response });
+    await w.fetch('https://web.api.vk.ru/method/' + method, { method: 'POST', body: 'access_token=TKN&' + params });
+    await wait(12);
+  };
+  try {
+    await call('owners.getMainTab', { items: [{ id: 1, owner_id: -42, from_id: 123, text: 'Тест' }], next_from: 'p1' }, 'owner_id=-42');
+    const head = lastOf(w, 'owner');
+    await call('groups.getById', [{ id: 42, name: 'Тест' }]);
+    const confirmed = lastOf(w, 'owner');
+    assert.equal(confirmed.postsMode, 'replace');
+    assert.equal(confirmed.posts[0].key, '-42_1');
+    assert.equal(confirmed.wallRevision, head.wallRevision);
+    await call('users.get', [{ id: 123, first_name: 'Автор' }]);
+    const changed = lastOf(w, 'owner');
+    assert.equal(changed.posts[0].fromName, 'Автор');
+    assert.equal(changed.wallRevision, head.wallRevision);
+  } finally {
+    await closeAfterMutations(w);
+  }
+});
+
+test('музыка: 300 треков, повторное открытие, технический URL и уход с маршрута', async () => {
+  const w = ownerPage('https://m.vk.ru/audio');
+  const button = w.document.createElement('button');
+  button.className = 'showMore--my_audios';
+  w.document.body.append(button);
+  const load = () => w.fetch('https://m.vk.ru/audio?act=load_section');
+  button.addEventListener('click', load);
+  const body = (from, to, hasMore = true) => JSON.stringify({
+    list: Array.from({ length: to - from + 1 }, (_, i) => JSON.parse(track(from + i, 'my_audios'))), hasMore,
+  });
+  const sync = () => { w.__vkLite.music('sync'); return lastOf(w, 'music'); };
+  try {
+    w.reply = () => body(1, 6);
+    await load();
+    await wait(25);
+    assert.equal(sync().items.length, 6);
+    for (const [from, to] of [[7, 50], [51, 100], [101, 150], [151, 200], [201, 250], [251, 300]]) {
+      w.reply = () => body(from, to);
+      w.__vkLite.music('more');
+      await wait(30);
+      assert.equal(sync().items.length, to);
+    }
+    w.history.pushState(null, '', '/feed');
+    await wait(30);
+    w.history.pushState(null, '', '/audio');
+    await wait(30);
+    w.reply = () => body(1, 50);
+    await load();
+    await wait(25);
+    assert.deepEqual(sync().items.map(item => item.id), Array.from({ length: 300 }, (_, i) => '2_' + (i + 1)));
+
+    let finish;
+    w.reply = () => new Promise(resolve => { finish = resolve; });
+    const inFlight = load();
+    w.history.replaceState(null, '', '/audio?offset=300&from=more');
+    finish(body(301, 350));
+    await inFlight;
+    await wait(30);
+    assert.deepEqual(sync().items.map(item => item.id), Array.from({ length: 350 }, (_, i) => '2_' + (i + 1)));
+
+    const stale = load();
+    w.history.pushState(null, '', '/audio?act=audio_playlist2_3');
+    w.history.pushState(null, '', '/audio?offset=350');
+    finish(body(351, 400));
+    await stale;
+    await wait(30);
+    assert.equal(sync().items.length, 350);
+    w.reply = () => body(351, 400, false);
+    button.remove();
+    await load();
+    await wait(30);
+    assert.equal(sync().items.length, 400);
+    assert.equal(sync().hasMore, false);
+    assert.equal(sync().complete, true);
+  } finally {
+    await closeAfterMutations(w);
+  }
+});
+
+test('VK Видео: следующая порция каталога проходит границу 300', async () => {
+  const w = ownerPage('https://m.vkvideo.ru/');
+  try {
+    for (let offset = 0; offset <= 300; offset += 10) {
+      w.reply = () => JSON.stringify({ response: { block: { next_from: offset < 300 ? String(offset + 10) : '' },
+        videos: Array.from({ length: 10 }, (_, i) => ({ id: offset + i + 1, owner_id: -5, title: 'Видео' })) } });
+      await w.fetch('https://api.vkvideo.ru/method/catalog.getBlockItems', { method: 'POST', body: 'offset=' + offset + '&access_token=TKN&v=5.199' });
+      await wait(5);
+    }
+    w.__vkLite.vkvideo('sync');
+    const result = lastOf(w, 'vkvideo');
+    assert.deepEqual(result.items.map(item => item.id), Array.from({ length: 310 }, (_, i) => '-5_' + (i + 1)));
+    assert.equal(result.hasMore, false);
+  } finally {
+    await closeAfterMutations(w);
+  }
+});
+
 test('сообщество: снимок и успешное сетевое обновление без изменений различаются', async () => {
   const w = ownerPage('https://m.vk.ru/club42');
   await readOwner(w);

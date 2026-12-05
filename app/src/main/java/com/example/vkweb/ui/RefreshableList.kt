@@ -25,7 +25,9 @@ class RefreshableList<T : Any>(
     onLoadMore: () -> Unit,
 ) {
     private val layout = LinearLayoutManager(list.context)
-    private val loadMore = LoadMoreTrigger(list, layout, PRELOAD_DISTANCE, onLoadMore)
+    private var freshKeys = emptyList<Any>()
+    private var checkEnd = false
+    private val loadMore = LoadMoreTrigger(list, layout, PRELOAD_DISTANCE, onLoadMore, progressCount = { freshKeys.size })
 
     /** Показанный сейчас список. */
     var current: List<T> = emptyList()
@@ -58,13 +60,17 @@ class RefreshableList<T : Any>(
         isShowingSaved = false
         isLoaded = true
         val items = ListMerge.accept(current, incoming, sameList, complete, key)
-        // Другой список — защита от бесконечной догрузки начинает заново; тот же — следит, растёт ли он.
+        // Сохранённый хвост не показывает прогресс сети. Снимок и изменение метаданных не завершают запрос.
+        val keys = incoming.map(key)
         if (!sameList) loadMore.reset()
-        loadMore.onLoaded(hasMore, items.size)
+        if (!sameList || keys != freshKeys || hasMore != loadMore.hasMore) {
+            freshKeys = keys
+            loadMore.onLoaded(hasMore, freshKeys.size)
+            checkEnd = hasMore
+        }
         FlowLog.merged(name, if (sameList) "тот же" else "другой", current, items, key)
         current = items
-        ListUpdates.submitAnchored(list, adapter, items, key)
-        loadMore.onListChanged()
+        ListUpdates.submitAnchored(list, adapter, items, key, ::onCommitted)
         return items
     }
 
@@ -72,13 +78,22 @@ class RefreshableList<T : Any>(
     fun showSaved(items: List<T>) {
         isShowingSaved = current.isEmpty()
         current = ListMerge.appendMissing(current, items, key)
-        adapter.submitList(current)
+        adapter.submitList(current, ::onCommitted)
+    }
+
+    private fun onCommitted() {
+        if (checkEnd) {
+            checkEnd = false
+            loadMore.onListChanged()
+        }
     }
 
     fun clear() {
         isShowingSaved = false
         isLoaded = false
         loadMore.reset()
+        freshKeys = emptyList()
+        checkEnd = false
         current = emptyList()
         adapter.submitList(null)
     }

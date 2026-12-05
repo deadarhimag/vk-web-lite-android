@@ -81,16 +81,17 @@ class VideoPanel(
         if (catalog.key != key) return
         if (catalog.sections.isNotEmpty()) renderSections(catalog.sections)
         // Страница присылает каталог целиком, догруженное — в конце: прежние ролики остаются на своих местах.
+        val progressed = !received || items.size != catalog.items.size || catalog.hasMore != loadMore.hasMore
         items = catalog.items
         received = true
-        loadMore.onLoaded(catalog.hasMore)
+        if (progressed) loadMore.onLoaded(catalog.hasMore)
         if (items.isEmpty()) {
             frame.showEmptyList(R.string.video_list_empty, R.drawable.ic_section_video)
             return
         }
         frame.showContent()
         ListUpdates.submitAnchored(list, adapter, items, VideoItem::id)
-        loadMore.onListChanged()
+        if (progressed) loadMore.onListChanged()
     }
 
     private fun renderSections(list: List<VideoSection>) {

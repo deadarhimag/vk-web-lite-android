@@ -11,19 +11,18 @@ function fn(source, name) {
 }
 function page() {
   const c = { window: {}, location: { pathname: '/friends', search: '' },
-    num: value => Number(value) || 0, truthy: value => !!value, queryParam: () => '',
+    num: value => Number(value) || 0, str: value => typeof value === 'string' ? value : '', truthy: value => !!value, queryParam: () => '',
     mergeInto: (target, source) => Object.assign(target || {}, source),
     personBasics: u => ({ id: Number(u.id), name: u.first_name || u.last_name || '' }), firstUrl: () => '',
-    MY_GROUPS_BLOCK: /all_groups|my_groups/, MAX_POSTS: 1000, FEED_ID: -999,
-    rememberAll: (map, list) => { if (Array.isArray(list)) list.forEach(x => { map[x.id] = x; }); } };
+    MY_GROUPS_BLOCK: /all_groups|my_groups/, FEED_ID: -999, documentId: 'test', revision: 0 };
   vm.createContext(c); vm.runInContext(read('shared/compat.js'), c);
   const people = read('vk_lite/60_people.js'), owner = read('vk_lite/70_owner.js');
-  vm.runInContext(['toFriend', 'rememberFriend', 'onFriendsGet', 'rememberGroupOrder', 'onGroupsGet', 'onGroupsCatalog'].map(n => fn(people, n)).join('\n') + '\n' + ['isPost', 'onWall'].map(n => fn(owner, n)).join('\n'), c);
+  vm.runInContext(['toFriend', 'rememberFriend', 'onFriendsGet', 'rememberGroupOrder', 'onGroupsGet', 'onGroupsCatalog'].map(n => fn(people, n)).join('\n') + '\n' + ['authorOf', 'repost', 'authorsOf', 'rememberAuthors', 'isPost', 'onWall'].map(n => fn(owner, n)).join('\n'), c);
   return c;
 }
 function friends() { return { friends: { 7: { id: 7, name: 'saved' } }, friendOrder: ['7'], total: 1, hasMore: false, listSeen: true }; }
 function groups() { return { groups: { 7: { id: 7, name: 'saved' } }, groupOrder: ['7'], counters: {}, total: 1, hasMore: false, listSeen: true }; }
-function wall(ownerId = 7) { return { ownerId, users: {}, groups: {}, posts: { '7_1': { id: 1, owner_id: 7, text: 'saved' } }, order: ['7_1'], wallSeen: true, hasMore: false }; }
+function wall(ownerId = 7) { return { ownerId, byAuthor: {}, dirty: {}, cursors: {}, users: {}, groups: {}, posts: { '7_1': { id: 1, owner_id: 7, text: 'saved' } }, order: ['7_1'], wallSeen: true, hasMore: false }; }
 function unchanged(state, action) { const before = JSON.stringify(state); assert.equal(action(), false); assert.equal(JSON.stringify(state), before); }
 let passed = 0;
 function test(name, run) { run(); passed++; console.log('PASS', name); }

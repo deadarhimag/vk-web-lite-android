@@ -53,14 +53,13 @@ data class VideoCatalog(
 ) {
     companion object {
         const val TYPE = "vkvideo"
-        private const val MAX_ITEMS = 300
 
         fun fromJson(o: JSONObject): VideoCatalog? {
             val key = o.optString("key").take(100)
             if (!key.startsWith("/")) return null
             val array = o.optJSONArray("items") ?: return null
             val items = ArrayList<VideoItem>()
-            for (i in 0 until minOf(array.length(), MAX_ITEMS)) {
+            for (i in 0 until array.length()) {
                 val v = array.optJSONObject(i) ?: continue
                 val id = v.optString("id")
                 if (!VkIds.isMediaId(id)) continue

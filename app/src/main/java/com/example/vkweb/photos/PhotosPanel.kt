@@ -43,7 +43,7 @@ class PhotosPanel(
         onSave = onSave, onStop = onStop, onOpenFolder = onOpenFolder,
     )
     private val layout = GridLayoutManager(root.context, ALBUM_COLUMNS_MIN)
-    private val loadMore = LoadMoreTrigger(list, layout, PRELOAD_DISTANCE) { onLoadMore(next) }
+    private val loadMore = LoadMoreTrigger(list, layout, PRELOAD_DISTANCE, onLoadMore = { onLoadMore(next) })
 
     /** Открытое место; null - ещё ничего не показывали. */
     var place: PhotoPlace? = null

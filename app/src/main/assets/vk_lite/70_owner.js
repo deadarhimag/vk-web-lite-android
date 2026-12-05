@@ -17,7 +17,6 @@
     // newsfeed.getFeedExp). У ленты нет владельца — условный номер FEED_ID, шапки нет.
     var FEED_PATH = /^\/feed\/?$/;
     var FEED_ID = 1000000000000000;
-    var MAX_POSTS = 300;
     var MAX_POST_TEXT = 6000;
     var MAX_DESCRIPTION = 4000;
     var MAX_ATTACHMENTS = 10;
@@ -28,10 +27,12 @@
     var channel = createChannel(NOTIFY_MS, buildPayload);
     var refreshJob = null;
     var resending = false;
+    var revision = 0;
+    var documentId = window.__vkCompat.describe('owner', []).documentId;
 
     function isFeedPage() { return FEED_PATH.test(location.pathname) && !/[?&]section=/.test(location.search); }
 
-    function isOwnerPage() { return PATH_ID.test(location.pathname) || PATH_NAME.test(location.pathname) || isFeedPage(); }
+    function isOwnerPage() { return FEED_PATH.test(location.pathname) ? isFeedPage() : PATH_ID.test(location.pathname) || PATH_NAME.test(location.pathname); }
 
 
     function current() {
@@ -40,17 +41,29 @@
         var m = PATH_ID.exec(location.pathname);
         state = {
           key: key,
+          byAuthor: {},
           ownerId: m ? (m[1] === 'id' ? +m[2] : -m[2]) : (isFeedPage() ? FEED_ID : 0),
-          users: {}, groups: {}, posts: {}, order: [], hasMore: false, wallSeen: false
+          users: {}, groups: {}, posts: {}, order: [], dirty: {}, replacePosts: false,
+          hasMore: false, wallSeen: false, complete: false,
+          wallRevision: '', cursors: Object.create(null), offset: 0
         };
         channel.reset();
       }
       return state;
     }
 
-    function rememberAll(map, list) {
+    function rememberAuthors(s, map, list, sign) {
       if (!Array.isArray(list)) return;
-      list.forEach(function (o) { if (o && num(o.id) > 0) map[o.id] = mergeInto(map[o.id], o); });
+      list.forEach(function (o) {
+        if (!o || num(o.id) <= 0) return;
+        var id = sign * o.id;
+        var before = authorOf(s, id);
+        map[o.id] = mergeInto(map[o.id], o);
+        var after = authorOf(s, id);
+        if (s.byAuthor[id] && (before.name !== after.name || before.photo !== after.photo)) {
+          Object.keys(s.byAuthor[id]).forEach(function (key) { s.dirty[key] = true; });
+        }
+      });
     }
 
     // ---- вложения
@@ -159,9 +172,20 @@
       };
     }
 
+    function repost(p) {
+      return Array.isArray(p.copy_history) ? p.copy_history.find(function (c) { return c && typeof c === 'object'; }) : null;
+    }
+
+    function authorsOf(p) {
+      var copy = repost(p);
+      var author = num(p.from_id) || num(p.owner_id);
+      var other = copy && (num(copy.from_id) || num(copy.owner_id));
+      return other && other !== author ? [author, other] : [author];
+    }
+
     function toPost(s, p) {
       var a = attachmentsOf(p.attachments);
-      var copy = Array.isArray(p.copy_history) ? p.copy_history.filter(function (c) { return c && typeof c === 'object'; })[0] : null;
+      var copy = repost(p);
       var from = num(p.from_id) || num(p.owner_id);
       var author = authorOf(s, from);
       return {
@@ -186,7 +210,7 @@
         (p.type === 'post' || p.post_type === 'post' || p.post_type === 'copy' || typeof p.text === 'string');
     }
 
-    function onWall(s, params, r) {
+    function onWall(s, params, r, refreshHead) {
       if (!r || !Array.isArray(r.items)) return false;
       var feed = s.ownerId === FEED_ID;
       var expectedOwner = feed ? 0 : (s.ownerId || num(params && params.owner_id));
@@ -201,17 +225,51 @@
       if (feed ? r.items.length > 0 && !r.items.some(readable) : !window.__vkCompat.validReadList(r.items, readable)) return false;
       if (r.count != null && !/^\d+$/.test(String(r.count))) return false;
       if (r.next_from != null && typeof r.next_from !== 'string') return false;
+      if (!r.items.length && r.count == null && r.next_from == null) return false;
       if (!r.items.length && num(r.count) > 0 && !num(params && params.offset) && !(params && params.start_from)) return false;
       var ownerId = feed ? 0 : num(params && params.owner_id);
       if (s.ownerId && ownerId && ownerId !== s.ownerId) return false;
       if (!s.ownerId && ownerId) s.ownerId = ownerId;
-      if (!num(params && params.offset) && !(params && params.start_from)) {
+      var offset = num(params && params.offset);
+      var cursor = params && params.start_from ? String(params.start_from) : '';
+      var head = !offset && !cursor;
+      // Отдельное обновление начала стены не перематывает уже пройденную страницей цепочку.
+      // Если первый доступный ответ пришёл с курсором, обновление дополняет его начало.
+      var next = typeof r.next_from === 'string' ? r.next_from : null;
+      var endOffset = offset + r.items.length;
+      var headKeys = head ? r.items.filter(readable).map(function (p) {
+        return (p.owner_id || p.source_id) + '_' + (p.id || p.post_id);
+      }) : [];
+      var headMark = head ? JSON.stringify([next, r.count, headKeys]) : '';
+      var keepPosition = head && s.wallSeen &&
+        ((refreshHead && (s.paged || s.hasMore)) || (!s.paged && headMark === s.headMark));
+      if (!head && (cursor
+          ? s.cursors[cursor] || (typeof s.next === 'string' && cursor !== s.next)
+          : (s.wallSeen && (typeof s.next === 'string' || offset !== s.offset)) ||
+            (!r.items.length && num(r.count) > offset))) return false;
+      var endKnown = next !== null || r.count != null && !cursor;
+      var stalled = !head && (!endKnown || !!(cursor && next && (next === cursor || s.cursors[next])));
+      if (head) {
         s.headSeen = true;
-        s.posts = {};
-        s.order = [];
+        if (!keepPosition) {
+          s.headMark = headMark;
+          s.posts = {};
+          s.byAuthor = {};
+          s.order = [];
+          s.dirty = {};
+          s.replacePosts = true;
+          s.cursors = Object.create(null);
+          s.paged = false;
+          s.fromHead = true;
+        }
+      } else {
+        s.paged = true;
+        if (cursor && !stalled) s.cursors[cursor] = true;
       }
-      rememberAll(s.users, r.profiles);
-      rememberAll(s.groups, r.groups);
+      var page = {};
+      rememberAuthors(s, s.users, r.profiles, 1);
+      rememberAuthors(s, s.groups, r.groups, -1);
+      if (!s.wallSeen) s.replacePosts = true;
       s.wallSeen = true;
       r.items.forEach(function (p) {
         // Записи newsfeed.get приходят с source_id/post_id вместо owner_id/id (код ревью 3.81: такие молча
@@ -225,15 +283,35 @@
         // В ленте — только записи (не рекомендации друзей, не реклама).
         if (feed && p.type && p.type !== 'post') return;
         var k = p.owner_id + '_' + p.id;
-        if (!s.posts[k]) {
-          if (s.order.length >= MAX_POSTS) return;
-          s.order.push(k);
-        }
+        if (!keepPosition && !s.posts[k]) s.order.push(k);
+        page[k] = true;
+        s.dirty[k] = true;
+        var old = s.posts[k];
+        if (old) authorsOf(old).forEach(function (id) { delete s.byAuthor[id][k]; });
         s.posts[k] = p;
+        authorsOf(p).forEach(function (id) {
+          if (!s.byAuthor[id]) s.byAuthor[id] = {};
+          s.byAuthor[id][k] = true;
+        });
       });
-      s.hasMore = typeof r.next_from === 'string' ? r.next_from.length > 0 : num(r.count) > s.order.length;
-      // Больше MAX_POSTS записей не храним: «есть ещё» означало бы бесконечное «загрузка…» и лишние запросы (код ревью 3.59).
-      if (s.order.length >= MAX_POSTS) s.hasMore = false;
+      if (keepPosition) {
+        if (headMark !== s.headMark) {
+          s.headMark = headMark;
+          s.order = Object.keys(page).concat(s.order.filter(function (k) { return !page[k]; }));
+          s.replacePosts = !refreshHead;
+        }
+        // Изменения автора у старых записей не должны стать частью нового начала.
+        if (refreshHead && Object.keys(s.dirty).some(function (key) { return !page[key]; })) s.replacePosts = true;
+      } else {
+        if (!stalled) {
+          s.next = next;
+          s.offset = endOffset;
+        }
+        s.stalled = stalled;
+        s.hasMore = stalled || (next !== null ? next.length > 0 : num(r.count) > endOffset);
+        s.complete = endKnown && !!s.fromHead && !s.hasMore;
+        s.wallRevision = documentId + ':' + (++revision);
+      }
       return true;
     }
 
@@ -241,9 +319,11 @@
       var m = PATH_NAME.exec(location.pathname);
       if (!m || !params || String(params.screen_name).toLowerCase() !== m[1].toLowerCase()) return false;
       if (!r || !num(r.object_id)) return false;
-      if (r.type === 'user') s.ownerId = num(r.object_id);
-      else if (r.type === 'group' || r.type === 'page' || r.type === 'event') s.ownerId = -num(r.object_id);
-      else return false;
+      var id = num(r.object_id);
+      if (r.type === 'group' || r.type === 'page' || r.type === 'event') id = -id;
+      else if (r.type !== 'user') return false;
+      if (s.ownerId && s.ownerId !== id) return false;
+      s.ownerId = id;
       return true;
     }
 
@@ -299,22 +379,34 @@
 
     // ---- обмен с приложением
 
-    function onCall(method, params, body) {
+    function onCall(method, params, body, stamp) {
       var r = body.response;
       if (r && r.response && typeof r.response === 'object' && !Array.isArray(r.response)) r = r.response;
       var s = current();
       switch (method) {
         case 'users.get':
-          rememberAll(s.users, Array.isArray(r) ? r : (r && r.items));
+          rememberAuthors(s, s.users, Array.isArray(r) ? r : (r && r.items), 1);
           return true;
         case 'groups.getById':
-          rememberAll(s.groups, Array.isArray(r) ? r : (r && r.groups));
-          if (r && r.profiles) rememberAll(s.users, r.profiles);
+          rememberAuthors(s, s.groups, Array.isArray(r) ? r : (r && r.groups), -1);
+          if (r && r.profiles) rememberAuthors(s, s.users, r.profiles, 1);
           return true;
         case 'utils.resolveScreenName':
           return onResolve(s, params, r);
         default:
-          if (!onWall(s, params, r)) return false;
+          var feedMethod = method === 'newsfeed.getFeedExp' || method === 'newsfeed.get';
+          if (feedMethod !== (s.ownerId === FEED_ID) || (stamp && stamp.order < s.wallOrder)) return false;
+          if (params && s.wallRequest && (params.start_from || num(params.offset)) &&
+              ['filter', 'filters'].some(function (k) {
+                var old = s.wallRequest.query[k];
+                var next = params[k];
+                // Непрозрачный курсор сам связывает запрос со списком. В режиме offset фильтр — часть списка.
+                if (params.start_from && (old == null || next == null)) return false;
+                var fallback = method === 'wall.get' && k === 'filter' ? 'all' : '';
+                return String(old == null ? fallback : old) !== String(next == null ? fallback : next);
+              })) return false;
+          if (!onWall(s, params, r, false)) return false;
+          if (stamp) s.wallOrder = stamp.order;
           if ((method === 'owners.getMainTab' || method === 'wall.get') && params && s.ownerId &&
               s.ownerId !== FEED_ID && num(params.owner_id) === s.ownerId && !num(params.offset) &&
               (!s.wallRequest || !params.start_from)) {
@@ -332,12 +424,19 @@
       }
     }
 
-    function buildPayload() {
+    function buildPayload(mode) {
       if (!isOwnerPage()) return null;
       var s = current();
       if (!s.ownerId) return null;
       var header = s.ownerId === FEED_ID ? null : headerOf(s);
       if (!header && !s.wallSeen) return null;
+      // Короткое имя может быть разделом сайта. Нативный экран принимает его стену после шапки.
+      var firstHeader = header && !s.headerDelivered && PATH_NAME.test(location.pathname) && !PATH_ID.test(location.pathname);
+      if (header) s.headerDelivered = true;
+      var replacePosts = resending || s.replacePosts || firstHeader;
+      var keys = replacePosts ? s.order : Object.keys(s.dirty);
+      s.dirty = {};
+      s.replacePosts = false;
       return {
         type: 'owner',
         key: s.key,
@@ -347,7 +446,11 @@
         header: header,
         wallSeen: s.wallSeen,
         hasMore: s.hasMore,
-        posts: s.order.map(function (k) { return toPost(s, s.posts[k]); })
+        complete: s.complete,
+        stalled: !!s.stalled,
+        wallRevision: s.wallRevision,
+        postsMode: replacePosts ? 'replace' : mode || 'append',
+        posts: keys.map(function (k) { return toPost(s, s.posts[k]); })
       };
     }
 
@@ -363,6 +466,10 @@
 
     onRouteChange(function () {
       if (refreshJob && refreshJob.generation !== window.__vkCompat.generation()) cancelRefresh();
+      if (state && (state.key !== pathKey() || !isOwnerPage())) {
+        state = null;
+        channel.reset();
+      }
     });
 
     function refresh(operation, key) {
@@ -384,12 +491,13 @@
         // Текст ошибки - в журнал: по нему видно, что ответил VK
         if (error) { result(/^ошибка API 15(?::|$)/.test(error) ? 'denied' : 'request', null, error); return; }
         if (response && response.response && typeof response.response === 'object') response = response.response;
-        if (!onWall(s, request.query, response)) {
+        if (Object.keys(s.dirty).length || s.replacePosts) channel.resend();
+        if (!onWall(s, request.query, response, true)) {
           var shape = response && typeof response === 'object' ? Object.keys(response).slice(0, 8).join(',') : typeof response;
           result('invalid', null, 'поля ответа: ' + shape);
           return;
         }
-        result('', buildPayload());
+        result('', buildPayload('prepend'));
       }
       job.timer = setTimeout(function () { finish('timeout'); }, 10000);
       try {
@@ -415,7 +523,7 @@
         var post = s.posts[key];
         if (ok && post) {
           post.likes = mergeInto(post.likes && typeof post.likes === 'object' ? post.likes : {}, { count: count, user_likes: on ? 1 : 0 });
-          if (s === state) channel.schedule();
+          if (s === state) { s.dirty[key] = true; channel.schedule(); }
         }
         if (!ok) Diag.warn('лайк записи не поставлен: ' + (error || 'неожиданный ответ'));
         postToApp({ type: 'like', key: key, ok: !!ok, liked: on, likes: count, reason: ok ? '' : String(error || 'ответ').slice(0, 120) });

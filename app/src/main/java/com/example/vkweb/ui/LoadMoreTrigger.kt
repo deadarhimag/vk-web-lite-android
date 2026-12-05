@@ -14,13 +14,19 @@ class LoadMoreTrigger(
     private val layout: LinearLayoutManager,
     private val preloadDistance: Int,
     private val onLoadMore: () -> Unit,
+    private val progressCount: (() -> Int)? = null,
+    private val onTimeout: (() -> Unit)? = null,
 ) {
     /** Есть ли что догружать (по последнему ответу страницы). */
     var hasMore: Boolean = false
         private set
     private var waiting = false
-    private val giveUp = Runnable { waiting = false }
+    private val giveUp = Runnable {
+        waiting = false
+        onTimeout?.invoke()
+    }
     private val guard = LoadMoreGuard()
+    val stopped: Boolean get() = guard.stopped
 
     init {
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
@@ -34,7 +40,7 @@ class LoadMoreTrigger(
     fun request() {
         if (!hasMore || waiting || guard.stopped) return
         waiting = true
-        guard.onRequested(list.adapter?.itemCount ?: 0)
+        guard.onRequested(progressCount?.invoke() ?: list.adapter?.itemCount ?: 0)
         list.removeCallbacks(giveUp)
         list.postDelayed(giveUp, AppConfig.LOAD_MORE_TIMEOUT_MS)
         onLoadMore()

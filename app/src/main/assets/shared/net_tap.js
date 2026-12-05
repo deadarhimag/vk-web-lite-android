@@ -223,7 +223,10 @@
     return window.__vkCompat && typeof window.__vkCompat.generation === 'function' ? window.__vkCompat.generation() : location.pathname + location.search;
   }
   var requestOrder = 0;
-  function requestStamp() { return { order: ++requestOrder, at: Date.now(), route: pageEpoch() }; }
+  function requestStamp() {
+    return { order: ++requestOrder, at: Date.now(), route: pageEpoch(),
+      musicList: window.__vkCompat && window.__vkCompat.musicListGeneration() };
+  }
 
   function deliver(targets, url, body, text, source, route, stamp) {
     for (var i = 0; i < targets.length; i++) {

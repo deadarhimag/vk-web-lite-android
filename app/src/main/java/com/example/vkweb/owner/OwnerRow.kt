@@ -14,7 +14,7 @@ sealed class OwnerRow {
         override val key: String get() = "post:" + post.key
     }
 
-    object Footer : OwnerRow() {
+    data class Footer(val retry: Boolean) : OwnerRow() {
         override val key: String get() = "footer"
     }
 }

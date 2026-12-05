@@ -36,9 +36,14 @@ class OwnerPanel(
     private val context: Context = root.context
     override val frame = PanelFrame(root)
     private val list: RecyclerView = root.findViewById(R.id.owner_list)
-    private val adapter = OwnerAdapter(actions)
+    private val adapter = OwnerAdapter(actions, ::retry)
     private val layout = LinearLayoutManager(context)
-    private val loadMore = LoadMoreTrigger(list, layout, PRELOAD_DISTANCE, onLoadMore)
+    private val wall = OwnerWall()
+    private val loadMore = LoadMoreTrigger(
+        list, layout, PRELOAD_DISTANCE, onLoadMore, progressCount = { wall.size }, onTimeout = ::showRetry,
+    )
+    private var checkEnd = false
+    private var retryMore = false
 
     /** Какая страница на экране (путь, как его видит скрипт страницы). */
     var key: String? = null
@@ -54,12 +59,6 @@ class OwnerPanel(
 
     /** Уже сообщённые увиденные записи этой страницы. */
     private val reportedSeen = HashSet<String>()
-
-    /**
-     * Записи, пришедшие от страницы в этом показе: только их страница может вывести у себя. Сохранённые (ещё не
-     * догруженные страницей) не сообщаются — иначе они считались бы увиденными и не повторялись (код ревью 3.59).
-     */
-    private val freshKeys = HashSet<String>()
 
     init {
         list.layoutManager = layout
@@ -79,13 +78,14 @@ class OwnerPanel(
         val last = layout.findLastVisibleItemPosition()
         if (first == RecyclerView.NO_POSITION || last < first) return
         val fresh = (first..last).mapNotNull { (adapter.currentList.getOrNull(it) as? OwnerRow.Post)?.post?.key }
-            .filter { it.isNotEmpty() && it in freshKeys && reportedSeen.add(it) }
+            .filter { it.isNotEmpty() && wall.contains(it) && reportedSeen.add(it) }
         if (fresh.isNotEmpty()) onPostsSeen(fresh)
     }
 
     /** Показать экран страницы [key]. Другая страница — экран очищается до прихода её данных. */
     fun show(key: String) {
         if (!OwnerPath.sameKey(key, this.key)) reset(key)
+        checkEnd = true
         frame.show()
         if (!hasData) frame.showLoading()
     }
@@ -107,31 +107,49 @@ class OwnerPanel(
      * Свежие данные страницы. Пришла только часть (стена раньше шапки) — недостающее берётся из
      * показанного; записи — свежие сверху, ещё не догруженные из показанного ниже.
      */
-    fun update(fresh: OwnerPayload) {
-        if (!OwnerPath.sameKey(fresh.key, key)) return
+    fun update(fresh: OwnerPayload): Boolean {
+        if (!OwnerPath.sameKey(fresh.key, key)) return false
         val old = payload
-        val complete = fresh.wallSeen && !fresh.hasMore
-        val before = old?.posts.orEmpty()
-        val known = before.associateBy { it.key }
-        // Те же картинки с другой подписью в адресе не должны «менять» запись при каждом обновлении (см. PostMerge).
-        val incoming = fresh.posts.map { PostMerge.stabilize(known[it.key], it) }
-        val merged = if (fresh.needsWallHead) {
-            ListMerge.stable(before, incoming) { it.key }
-        } else {
-            ListMerge.refresh(before, incoming, complete) { it.key }
+        if (old != null && old.ownerId != fresh.ownerId && wall.hasLiveWall) return false
+        val sameOwner = old?.takeIf { it.ownerId == fresh.ownerId }
+        val before = sameOwner?.posts.orEmpty()
+        val previousRevision = wall.revision
+        val merged = wall.merge(before, fresh)
+        if (merged !== before) {
+            FlowLog.merged("страница", "записи", before, merged) { it.key }
+            PostMerge.describeChanges(before, fresh.posts).takeIf { it.isNotEmpty() }
+                ?.let { AppLog.d(LogTag.SCREEN, "страница: изменились поля", "что" to it) }
         }
-        FlowLog.merged("страница", "записи", before, merged) { it.key }
-        PostMerge.describeChanges(before, merged).takeIf { it.isNotEmpty() }
-            ?.let { AppLog.d(LogTag.SCREEN, "страница: изменились поля", "что" to it) }
         payload = fresh.copy(
-            header = fresh.header ?: old?.header,
+            header = fresh.header ?: sameOwner?.header,
             posts = merged,
-            wallSeen = fresh.wallSeen || old?.wallSeen == true,
+            wallSeen = fresh.wallSeen || sameOwner?.wallSeen == true,
+            hasMore = wall.hasMore,
         )
         if (fresh.header != null || OwnerPath.isFeed(fresh.key)) isShowingSaved = false
-        fresh.posts.mapTo(freshKeys) { it.key }
-        // Страница хранит не больше MAX_POSTS записей: дальше догружать нечего (код ревью 3.59).
-        loadMore.onLoaded(fresh.hasMore && merged.size < MAX_POSTS)
+        if (wall.revision != previousRevision) {
+            if (fresh.postsMode == OwnerPostsMode.REPLACE && !fresh.snapshot) loadMore.reset()
+            loadMore.onLoaded(wall.hasMore && !fresh.stalled, shown = wall.size)
+            retryMore = wall.hasMore && (fresh.stalled || loadMore.stopped)
+            checkEnd = !retryMore
+        }
+        render()
+        return true
+    }
+
+    private fun showRetry() {
+        if (!wall.hasMore) return
+        loadMore.onLoaded(hasMore = false)
+        retryMore = true
+        render()
+    }
+
+    private fun retry() {
+        if (!frame.isShown || !retryMore || !wall.hasMore) return
+        retryMore = false
+        loadMore.reset()
+        loadMore.onLoaded(wall.hasMore)
+        loadMore.request()
         render()
     }
 
@@ -139,7 +157,9 @@ class OwnerPanel(
     fun setLike(key: String, liked: Boolean, likes: Int) {
         val p = payload ?: return
         if (p.posts.none { it.key == key }) return
-        payload = p.copy(posts = p.posts.map { if (it.key == key) it.copy(liked = liked, likes = likes.coerceAtLeast(0)) else it })
+        payload = p.copy(posts = p.posts.map {
+            if (it.key == key) it.copy(liked = liked, likes = likes.coerceAtLeast(0)).also(wall::updateKnown) else it
+        })
         render()
     }
 
@@ -149,10 +169,10 @@ class OwnerPanel(
         if (!OwnerPath.sameKey(saved.key, key) && saved.ownerId != OwnerPath.ownerIdOf(key)) return
         val partial = payload
         if (partial != null) {
+            if (partial.ownerId != saved.ownerId) return
             // Свежие записи уже пришли (без шапки): из сохранённого берём только шапку и ещё не пришедшие записи —
             // свежие, «есть ещё» и догрузку не затираем (код ревью 3.59).
-            val freshKeysNow = partial.posts.mapTo(HashSet()) { it.key }
-            payload = partial.copy(header = saved.header, posts = partial.posts + saved.posts.filter { it.key !in freshKeysNow })
+            payload = partial.copy(header = saved.header, posts = ListMerge.appendMissing(partial.posts, saved.posts) { it.key })
             isShowingSaved = true
             render()
             return
@@ -172,7 +192,9 @@ class OwnerPanel(
         adapter.submitList(null)
         layout.scrollToPosition(0)
         reportedSeen.clear()
-        freshKeys.clear()
+        wall.clear()
+        checkEnd = false
+        retryMore = false
     }
 
     private fun render() {
@@ -183,8 +205,13 @@ class OwnerPanel(
         frame.showContent()
         adapter.ownerId = header?.ownerId ?: 0
         // Видимые записи — после того как список применён (раньше считались по прежнему списку, код ревью 3.59).
-        ListUpdates.submitAnchored(list, adapter, rowsOf(header, p), OwnerRow::key) { list.post { reportSeen() } }
-        loadMore.onListChanged()
+        ListUpdates.submitAnchored(list, adapter, rowsOf(header, p), OwnerRow::key) {
+            list.post { reportSeen() }
+            if (checkEnd && frame.isShown) {
+                checkEnd = false
+                loadMore.onListChanged()
+            }
+        }
     }
 
     private fun rowsOf(header: OwnerHeader?, p: OwnerPayload): List<OwnerRow> {
@@ -192,7 +219,7 @@ class OwnerPanel(
         if (header != null) rows += OwnerRow.Header(header, noticeOf(header, p), wallTitle = p.posts.isNotEmpty())
         p.posts.forEach { rows += OwnerRow.Post(it) }
         val wallHidden = header != null && (header.deactivated.isNotEmpty() || header.closedProfile)
-        if (!wallHidden && (loadMore.hasMore || !p.wallSeen)) rows += OwnerRow.Footer
+        if (!wallHidden && (wall.hasMore || !p.wallSeen)) rows += OwnerRow.Footer(retryMore)
         return rows
     }
 
@@ -207,7 +234,5 @@ class OwnerPanel(
 
     private companion object {
         const val PRELOAD_DISTANCE = 4
-        /** Предел записей на странице — как в скрипте страницы (70_owner.js, MAX_POSTS). */
-        const val MAX_POSTS = 300
     }
 }
