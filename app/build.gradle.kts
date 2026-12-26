@@ -174,7 +174,7 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("debug")
 dependencies {
     // 4.78: версии — последние, что собираются с compileSdk 35 и AGP 8.6 (новее — compileSdk 36/36.1 и новый AGP:
     // отдельный шаг с проверкой на телефоне). Gradle сам сверяет minCompileSdk библиотек при сборке.
-    implementation("androidx.core:core-ktx:1.16.0")
+    implementation("androidx.core:core-ktx:1.20.0")
     // 1.10.1 — последняя перед переходом Activity на API 36 (1.11).
     implementation("androidx.activity:activity-ktx:1.10.1")
     // Не выше 1.14: с 1.15 webkit объявил API скрытия заголовка X-Requested-With ненужным (WebView снова шлёт
